@@ -17,7 +17,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 libloading = { version = "0.9.0" }
 wide = "1.7.0"
 ash = { version = "0.38", default-features = false, features = ["std", "debug", "loaded"] }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Threading",
@@ -28,7 +28,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging"
 ] }
