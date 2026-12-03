@@ -51,9 +51,24 @@
       report({type: 'editing_focus', phase, target: document.activeElement.id}).catch(fail);
     }));
   };
+  const selectedEditorText = () =>
+    editor.value.substring(editor.selectionStart, editor.selectionEnd);
+  // CefTexture2D software OSR can briefly lose the textarea selection between
+  // prepareKeyboardEditing() and the synthetic shortcut. Re-assert it on the
+  // copy keydown so Chromium copies the fixture text instead of an empty range.
+  const ensureCopySelection = () => {
+    if (action !== 'copy') return;
+    if (selectedEditorText() === clipboardText) return;
+    editor.focus();
+    editor.setSelectionRange(0, editor.value.length);
+  };
   for (const type of ['copy', 'paste']) {
     editor.addEventListener(type, (event) => {
-      clipboardEvents.push({type, trusted: event.isTrusted});
+      clipboardEvents.push({
+        type,
+        trusted: event.isTrusted,
+        selected: selectedEditorText(),
+      });
       // Default editing tests never read or write clipboard payloads. Block an
       // unexpected event even when testing a broken native shortcut fallback.
       if (!clipboardCase || action !== type) {
@@ -64,12 +79,21 @@
   const completed = () => {
     if (action === 'enter' || action === 'keypad_enter') return editor.value === 'alpha\nomega';
     if (action === 'select_all') return editor.selectionStart === 0 && editor.selectionEnd === editor.value.length;
-    if (action === 'copy') return clipboardEvents.some((event) => event.type === 'copy');
+    // Require the copy event to have observed the fixture selection. An empty
+    // selected range still fires `copy` but leaves the clipboard blank, which
+    // previously failed only later at paste.
+    if (action === 'copy') {
+      return clipboardEvents.some((event) =>
+        event.type === 'copy' && event.selected === clipboardText);
+    }
     if (action === 'paste') return editor.value === `before:${clipboardText}after`;
     return customActions === 1;
   };
   for (const type of ['keydown', 'keyup']) {
     editor.addEventListener(type, (event) => {
+      if (type === 'keydown' && (event.ctrlKey || event.metaKey) && event.code === 'KeyC') {
+        ensureCopySelection();
+      }
       events.push({type, key: event.key, code: event.code, keyCode: event.keyCode,
                    repeat: event.repeat, trusted: event.isTrusted,
                    ctrl: event.ctrlKey, meta: event.metaKey});
@@ -86,7 +110,10 @@
         const started = performance.now();
         const finish = () => {
           const elapsed = performance.now() - started;
-          if (elapsed < 100 || (!completed() && elapsed < 1000)) {
+          // Copy/paste may need longer than ordinary editing for the OS
+          // clipboard to settle under Xvfb.
+          const limit = clipboardCase ? 2000 : 1000;
+          if (elapsed < 100 || (!completed() && elapsed < limit)) {
             requestAnimationFrame(finish);
             return;
           }
