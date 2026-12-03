@@ -223,6 +223,10 @@ impl Runner {
                         events.len() == 1
                             && events[0]["type"] == kind
                             && events[0]["trusted"] == true
+                            // An empty selection still fires `copy` but writes
+                            // nothing useful; require the fixture selection.
+                            && (kind != "copy"
+                                || events[0]["selected"] == "gdcef-clipboard:✓")
                     }
                     None => events.is_empty(),
                 }),
@@ -238,7 +242,13 @@ impl Runner {
             "select_all" => {
                 result["value"] == "select me" && result["start"] == 0 && result["end"] == 9
             }
-            "copy" => result["value"] == "gdcef-clipboard:✓",
+            // Keep the selection spanning the copied fixture text so a collapsed
+            // range cannot look like a successful copy before paste fails.
+            "copy" => {
+                result["value"] == "gdcef-clipboard:✓"
+                    && result["start"] == 0
+                    && result["end"] == 17
+            }
             "paste" => result["value"] == "before:gdcef-clipboard:✓after",
             "custom_select_all" => {
                 result["value"] == "custom editor"

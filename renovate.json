@@ -3,11 +3,18 @@
   "extends": ["config:recommended", "group:all"],
   "timezone": "Asia/Singapore",
   "schedule": ["* 2-3 * * *"],
+  "minimumReleaseAge": "1 day",
+  "internalChecksFilter": "strict",
   "packageRules": [
     {
       "matchManagers": ["cargo"],
       "matchPackageNames": ["cef", "cef-dll-sys"],
       "rangeStrategy": "bump"
+    },
+    {
+      "description": "Match pnpm's default 24h minimumReleaseAge so lockfile updates install in CI",
+      "matchDatasources": ["npm"],
+      "minimumReleaseAge": "1 day"
     }
   ],
   "lockFileMaintenance": {
