@@ -36,4 +36,4 @@ runs:
     - name: Install sccache
       uses: mozilla-actions/sccache-action@v0.0.11
       with:
-        version: v0.20.1
+        version: v0.21.0
