@@ -112,98 +112,97 @@ url = "https://github.com/godotengine/godot/releases/download/4.6-stable/Godot_v
 url_api = "https://api.github.com/repos/godotengine/godot/releases/assets/346105301"
 
 [[tools.node]]
-version = "26.14.0"
+version = "26.15.0"
 backend = "core:node"
 specifiers = ["26"]
 
 [tools.node."platforms.linux-arm64"]
-checksum = "sha256:206121672327663b8b41d73a3a72bd412f4e5d336aad55cbdb3abe4af06787c7"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-arm64.tar.gz"
+checksum = "sha256:7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67"
+url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.gz"
 
 [tools.node."platforms.linux-arm64-musl"]
-checksum = "sha256:1e922b2dfe8f04a58e8af7c1f77caf0e346a5095a9f84a928c8a10cbfcb91c0e"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0.tar.gz"
-install = "source"
+checksum = "sha256:0627d69272f0f6a5e039ab6181886a58fb61c2a4f01f7988c04393551133008c"
+url = "https://unofficial-builds.nodejs.org/download/release/v26.15.0/node-v26.15.0-linux-arm64-musl.tar.gz"
 
 [tools.node."platforms.linux-x64"]
-checksum = "sha256:a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.gz"
+checksum = "sha256:a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0"
+url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.gz"
 
 [tools.node."platforms.linux-x64-musl"]
-checksum = "sha256:fc9dc1fe503d016738415448e8514d163a2db632ba10a96185bfc618f401520c"
-url = "https://unofficial-builds.nodejs.org/download/release/v26.14.0/node-v26.14.0-linux-x64-musl.tar.gz"
+checksum = "sha256:533401eda25d4f517d668d1f93bc586eca1e120ca9d68f966518fd4268cfa352"
+url = "https://unofficial-builds.nodejs.org/download/release/v26.15.0/node-v26.15.0-linux-x64-musl.tar.gz"
 
 [tools.node."platforms.macos-arm64"]
-checksum = "sha256:1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz"
+checksum = "sha256:6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406"
+url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz"
 
 [tools.node."platforms.macos-x64"]
-checksum = "sha256:beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-x64.tar.gz"
+checksum = "sha256:4cb7bb2d4757f21159359588d340a77df31c6055af4948e0891de910474f7f06"
+url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-x64.tar.gz"
 
 [tools.node."platforms.windows-arm64"]
-checksum = "sha256:0ac064b041fe012ca8f95ee97f021f1d9538bb01b891d069a26a1874d1a17c20"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-arm64.zip"
+checksum = "sha256:bc314197252db356d936f0e3d9c5e6f7fe3440769d1e34360994dae99cbdf32b"
+url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-arm64.zip"
 
 [tools.node."platforms.windows-x64"]
-checksum = "sha256:3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c"
-url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
+checksum = "sha256:879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53"
+url = "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip"
 
 [[tools.pnpm]]
-version = "12.26.0"
+version = "12.29.0"
 backend = "aqua:pnpm/pnpm"
 specifiers = ["latest"]
 
 [tools.pnpm."platforms.linux-arm64"]
-checksum = "sha256:321767eb7939c3d09577fed77d1c0c1b0802b690000f301382ea0b9297e01c2e"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897786"
+checksum = "sha256:62da1af9a1f23233c9871b5501cfc5ba380d985f9e584018871314d7359780e2"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795066"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.linux-arm64-musl"]
-checksum = "sha256:d90eb5287fe7adc27467d06388e2aafa37e3982de2ec4eaa08cd710b9b34b7b1"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-linux-arm64-musl.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897783"
+checksum = "sha256:0743d9881b6fb531ed44c0c92fde9a064e77c0227d9762794e5efe4a5b7bad01"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-arm64-musl.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795072"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.linux-x64"]
-checksum = "sha256:1b27412c9d86763b5722a6e563c34f894e9ddcfa8f613d8778a476633b4e4402"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897768"
+checksum = "sha256:a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795063"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.linux-x64-musl"]
-checksum = "sha256:69a290bc5f10574bac61086b969c902f73d979c6a1d81070600ba95408cabbe8"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-linux-x64-musl.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897775"
+checksum = "sha256:c996895e2487dc6946336576d188f24ac2ed315759f109bea0ef529deeac3b06"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-x64-musl.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795069"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.macos-arm64"]
-checksum = "sha256:3b71a8a0cf3f1bdb8d65c2d06bf54575201ee4a62b7ec568e874af5c31022760"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897787"
+checksum = "sha256:4718bb2908ac21ceab16abc4d9d075d9ef4c4998982e95b334846f9386381a52"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795071"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.macos-x64"]
-checksum = "sha256:8d224eb669a321628a167a4dc0dcacbf25d3aea446b67683f8340aa7858e8805"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-darwin-x64.tar.gz"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897779"
+checksum = "sha256:432c7ca3b4b4789a176dd5760d881d45dc87fad1464eed3c838be2654c95dcb9"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-darwin-x64.tar.gz"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795078"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.windows-arm64"]
-checksum = "sha256:80e1d0efaa1bdbd4b0ec57310d7c94532fb3e27582b239df6fc52fc811cc0fd8"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-win32-arm64.zip"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897766"
+checksum = "sha256:ef9a467d5ef60e5c35cbeb7a940466b5f2f82adb62580d4af88903bb1dfc19fa"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-win32-arm64.zip"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795064"
 provenance = "github-attestations"
 
 [tools.pnpm."platforms.windows-x64"]
-checksum = "sha256:a69c7aad32dd39eef8f1dbb0cc06d81d12e58cd77ba9aae8f2f45ebd8895bd7d"
-url = "https://github.com/pnpm/pnpm/releases/download/v12.26.0/pnpm-win32-x64.zip"
-url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/819897770"
+checksum = "sha256:0b8b9573e705d006127853a4cc4f8214d549e112600ad07d0ac2041e2a197adb"
+url = "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-win32-x64.zip"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/857795075"
 provenance = "github-attestations"
 
 [[tools.rust]]
-version = "nightly-2026-12-05"
+version = "nightly-2026-12-11"
 backend = "core:rust"
 specifiers = ["nightly"]
 
