@@ -1,9 +1,9 @@
 use adblock::request::{Request as AdblockRequest, RequestError as AdblockRequestError};
 use cef::{self, rc::Rc, sys::cef_cursor_type_t, *};
 use cef_app::{CursorType, PhysicalSize};
+use software_render::bgra_to_rgba;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use wide::u8x16;
 
 use crate::accelerated_osr::PlatformAcceleratedRenderHandler;
 use crate::browser::{
@@ -107,44 +107,6 @@ impl ClientQueues {
             None
         }
     }
-}
-
-/// Shuffle indices for BGRA -> RGBA conversion.
-/// [B,G,R,A] at indices [0,1,2,3] -> [R,G,B,A] means pick [2,1,0,3] for each pixel.
-const BGRA_TO_RGBA_INDICES: u8x16 =
-    u8x16::new([2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15]);
-
-/// Converts BGRA pixel data to RGBA using SIMD operations.
-/// Processes 16 bytes (4 pixels) at a time for optimal performance.
-fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut rgba = vec![0u8; bgra.len()];
-
-    // Process 16 bytes (4 pixels) at a time using SIMD
-    let simd_chunks = bgra.len() / 16;
-    for i in 0..simd_chunks {
-        let offset = i * 16;
-        let mut src = [0u8; 16];
-        src.copy_from_slice(&bgra[offset..offset + 16]);
-        let v = u8x16::new(src);
-        let shuffled = v.shuffle_zeroing(BGRA_TO_RGBA_INDICES);
-        rgba[offset..offset + 16].copy_from_slice(&shuffled.to_array());
-    }
-
-    // Handle remaining pixels that don't fit in a 16-byte chunk
-    let remainder_start = simd_chunks * 16;
-    for (src, dst) in bgra[remainder_start..]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(rgba[remainder_start..].as_chunks_mut::<4>().0)
-    {
-        dst[0] = src[2]; // R
-        dst[1] = src[1]; // G
-        dst[2] = src[0]; // B
-        dst[3] = src[3]; // A
-    }
-
-    rgba
 }
 
 /// Common helper for view_rect implementation.
@@ -1160,13 +1122,14 @@ wrap_audio_handler! {
                 }
             }
 
+            let data = Arc::new(interleaved);
             if let Ok(mut queue) = self.audio_packet_queue.lock() {
                 const MAX_QUEUE_SIZE: usize = 100;
                 while queue.len() >= MAX_QUEUE_SIZE {
                     queue.pop_front();
                 }
                 queue.push_back(AudioPacket {
-                    data: interleaved,
+                    data,
                     frames,
                     pts,
                 });
@@ -1757,64 +1720,5 @@ mod tests {
             ["image/*", "", "图片😀", ".png;.jpg"]
         );
         assert!(copy_dialog_strings(None).is_empty());
-    }
-
-    #[test]
-    fn test_bgra_to_rgba_single_pixel() {
-        // BGRA: B=10, G=20, R=30, A=255 → RGBA: R=30, G=20, B=10, A=255
-        let bgra = vec![10, 20, 30, 255];
-        let rgba = bgra_to_rgba(&bgra);
-        assert_eq!(rgba, vec![30, 20, 10, 255]);
-    }
-
-    #[test]
-    fn test_bgra_to_rgba_four_pixels_simd_path() {
-        // Exactly 16 bytes (4 pixels) → triggers the SIMD path
-        let bgra = vec![
-            10, 20, 30, 255, // pixel 0: B=10, G=20, R=30
-            0, 128, 255, 200, // pixel 1: B=0, G=128, R=255
-            50, 50, 50, 128, // pixel 2: B=50, G=50, R=50
-            255, 0, 0, 0, // pixel 3: B=255, G=0, R=0
-        ];
-        let rgba = bgra_to_rgba(&bgra);
-        assert_eq!(
-            rgba,
-            vec![
-                30, 20, 10, 255, // pixel 0: R=30, G=20, B=10
-                255, 128, 0, 200, // pixel 1: R=255, G=128, B=0
-                50, 50, 50, 128, // pixel 2: R=50, G=50, B=50
-                0, 0, 255, 0, // pixel 3: R=0, G=0, B=255
-            ]
-        );
-    }
-
-    #[test]
-    fn test_bgra_to_rgba_mixed_simd_and_remainder() {
-        // 20 bytes = 4 pixels (SIMD) + 1 pixel (remainder)
-        let bgra = vec![
-            10, 20, 30, 255, 0, 128, 255, 200, 50, 50, 50, 128, 255, 0, 0, 0,
-            // remainder pixel:
-            100, 150, 200, 250,
-        ];
-        let rgba = bgra_to_rgba(&bgra);
-        assert_eq!(rgba.len(), 20);
-        // Check remainder pixel: BGRA(100,150,200,250) → RGBA(200,150,100,250)
-        assert_eq!(&rgba[16..20], &[200, 150, 100, 250]);
-    }
-
-    #[test]
-    fn test_bgra_to_rgba_empty() {
-        let rgba = bgra_to_rgba(&[]);
-        assert!(rgba.is_empty());
-    }
-
-    #[test]
-    fn test_bgra_to_rgba_roundtrip() {
-        // Converting BGRA→RGBA and then treating the result as BGRA and converting again
-        // should yield the original data (since swapping R↔B is its own inverse).
-        let original = vec![10, 20, 30, 255, 40, 50, 60, 128];
-        let converted = bgra_to_rgba(&original);
-        let roundtrip = bgra_to_rgba(&converted);
-        assert_eq!(roundtrip, original);
     }
 }

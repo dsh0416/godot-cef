@@ -846,7 +846,6 @@ dependencies = [
  "sha2",
  "software_render",
  "url",
- "wide",
  "windows 0.101.0",
  "windows-sys 0.101.0",
 ]
@@ -2214,6 +2213,9 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "software_render"
 version = "2.2.1"
+dependencies = [
+ "wide",
+]
 
 [[package]]
 name = "spirv"

@@ -1,3 +1,4 @@
+use super::software::Snapshot;
 use adblock::lists::{FilterSet, ParseOptions};
 use cef::{
     BrowserSettings, CefStringUtf16, ImplBrowser, ImplBrowserHost, ImplDictionaryValue, WindowInfo,
@@ -10,7 +11,6 @@ use godot::classes::file_access::ModeFlags;
 use godot::classes::image::Format as ImageFormat;
 use godot::classes::{AudioServer, DisplayServer, Engine, ImageTexture, Texture2Drd};
 use godot::prelude::*;
-use software_render::{DestBuffer, PopupBuffer, composite_popup};
 use std::fs;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -320,7 +320,9 @@ pub(crate) fn queue_texture_publication(app: &App) {
             if pending & accelerated_osr::REPAINT_VIEW != 0 {
                 host.invalidate(cef::PaintElementType::VIEW);
             }
-            if pending & accelerated_osr::REPAINT_POPUP != 0 {
+            if pending & accelerated_osr::REPAINT_POPUP != 0
+                && state.popup_state.lock().is_ok_and(|popup| popup.visible)
+            {
                 host.invalidate(cef::PaintElementType::POPUP);
             }
         }
@@ -333,99 +335,37 @@ pub(crate) fn apply_popup_policy(app: &App, policy: i32) {
     }
 }
 
-/// Updates the primary browser texture for both software and accelerated modes.
-///
-/// Returns a replacement accelerated texture when a resize occurs. `CefTexture`
-/// uses this to update its `TextureRect` texture binding immediately.
-pub(crate) fn update_primary_texture(
-    state: &mut BrowserState,
-    _log_prefix: &str,
-) -> Option<Gd<Texture2Drd>> {
+pub(crate) enum TextureUpdate {
+    Unchanged,
+    Changed,
+    Rebound(Gd<Texture2Drd>),
+}
+
+/// Both owners use the same result. Only a rebound needs a new node binding.
+pub(crate) fn update_primary_texture(state: &mut BrowserState) -> TextureUpdate {
     if let RenderMode::Software {
         frame_buffer,
         texture,
     } = &mut state.render_mode
     {
-        let Ok(mut fb) = frame_buffer.lock() else {
-            return None;
+        let Some(snapshot) = Snapshot::take(frame_buffer, &state.popup_state) else {
+            return TextureUpdate::Unchanged;
         };
-
-        let popup_metadata = state.popup_state.lock().ok().and_then(|popup| {
-            if popup.visible && !popup.buffer.is_empty() {
-                Some((
-                    popup.width,
-                    popup.height,
-                    popup.rect.x,
-                    popup.rect.y,
-                    popup.dirty,
-                ))
-            } else {
-                None
-            }
-        });
-
-        let popup_dirty = popup_metadata
-            .as_ref()
-            .is_some_and(|(_, _, _, _, dirty)| *dirty);
-
-        if !fb.dirty && !popup_dirty {
-            return None;
-        }
-
-        if fb.data.is_empty() {
-            return None;
-        }
-
-        let width = fb.width as i32;
-        let height = fb.height as i32;
-        let display_scale = get_display_scale_factor();
-
-        let final_data =
-            if let Some((popup_width, popup_height, popup_x, popup_y, _)) = popup_metadata {
-                let popup_buffer = state
-                    .popup_state
-                    .lock()
-                    .ok()
-                    .map(|popup| popup.buffer.clone());
-
-                if let Some(popup_buffer) = popup_buffer {
-                    let mut composited = fb.data.clone();
-                    let scaled_x = (popup_x as f32 * display_scale) as i32;
-                    let scaled_y = (popup_y as f32 * display_scale) as i32;
-                    composite_popup(
-                        &mut DestBuffer {
-                            data: &mut composited,
-                            width: fb.width,
-                            height: fb.height,
-                        },
-                        &PopupBuffer {
-                            data: &popup_buffer,
-                            width: popup_width,
-                            height: popup_height,
-                            x: scaled_x,
-                            y: scaled_y,
-                        },
-                    );
-                    if let Ok(mut popup) = state.popup_state.lock() {
-                        popup.mark_clean();
-                    }
-                    composited
-                } else {
-                    fb.data.clone()
-                }
-            } else {
-                fb.data.clone()
-            };
-
-        let byte_array = PackedByteArray::from(final_data.as_slice());
-        let image: Option<Gd<Image>> =
-            Image::create_from_data(width, height, false, ImageFormat::RGBA8, &byte_array);
-        if let Some(image) = image {
+        let width = snapshot.width as i32;
+        let height = snapshot.height as i32;
+        let pixels = snapshot.compose(get_display_scale_factor);
+        let bytes = PackedByteArray::from(pixels.as_slice());
+        if let Some(image) =
+            Image::create_from_data(width, height, false, ImageFormat::RGBA8, &bytes)
+        {
             texture.set_image(&image);
+            return TextureUpdate::Changed;
         }
-
-        fb.mark_clean();
-        return None;
+        // Keep the latest view eligible for upload if Godot rejected the image.
+        if let Ok(mut frame) = frame_buffer.lock() {
+            frame.dirty = true;
+        }
+        return TextureUpdate::Unchanged;
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -434,18 +374,20 @@ pub(crate) fn update_primary_texture(
         texture_2d_rd,
     } = &mut state.render_mode
     {
-        let rid = match render_state.lock() {
-            Ok(state) => state.dst_rd_rid,
-            Err(_) => return None,
+        let (rid, pending) = match render_state.lock() {
+            Ok(state) => (state.dst_rd_rid, state.has_pending_copy),
+            Err(_) => return TextureUpdate::Unchanged,
         };
         let replacement = if rid.is_valid() && texture_2d_rd.get_texture_rd_rid() != rid {
             // All retained references must leave the old RD resource before its
             // publication generation can retire. Keep the wrapper stable across
             // resizes, just as the standalone CefTexture2D resource does.
             texture_2d_rd.set_texture_rd_rid(rid);
-            Some(texture_2d_rd.clone())
+            TextureUpdate::Rebound(texture_2d_rd.clone())
+        } else if pending {
+            TextureUpdate::Changed
         } else {
-            None
+            TextureUpdate::Unchanged
         };
         if let Ok(mut state) = render_state.lock() {
             state.acknowledge_view(rid);
@@ -453,7 +395,7 @@ pub(crate) fn update_primary_texture(
         return replacement;
     }
 
-    None
+    TextureUpdate::Unchanged
 }
 
 pub(crate) fn try_create_browser(

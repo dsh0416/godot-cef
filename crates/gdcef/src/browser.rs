@@ -501,7 +501,8 @@ pub struct AudioParameters {
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct AudioPacket {
-    pub data: Vec<f32>,
+    pub data: Arc<Vec<f32>>,
+    /// Unconsumed stereo frames at the end of this immutable packet.
     pub frames: i32,
     pub pts: i64,
 }

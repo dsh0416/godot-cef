@@ -12,16 +12,13 @@ use godot::classes::FileAccess;
 use godot::classes::file_access::ModeFlags;
 use godot::prelude::*;
 use percent_encoding::percent_decode_str;
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use url::Url;
 
 use super::GodotScheme;
 use super::mime::get_mime_type;
-use super::multipart::{
-    MULTIPART_BOUNDARY, MultipartStreamState, read_multipart_streaming, skip_multipart_streaming,
-};
-use super::range::{ParsedRanges, parse_range_header};
+use super::response::{FileSource, Response};
 
 /// Validate that a string contains only valid percent-encoded sequences.
 ///
@@ -217,37 +214,68 @@ fn finalize_godot_path(path: &str, scheme: GodotScheme) -> Option<String> {
     Some(full_path)
 }
 
-#[derive(Clone, Default)]
-struct ResourceState {
-    data: Vec<u8>,
-    offset: usize,
-    status_code: i32,
-    mime_type: String,
-    response_content_type: String,
-    error_message: Option<String>,
-    total_file_size: u64,
-    range_start: Option<u64>,
-    range_end: Option<u64>,
-    is_multipart: bool,
-    multipart_stream: Option<MultipartStreamState>,
-    file_path: Option<String>,
-    open_file: Option<Gd<FileAccess>>,
+struct GodotFile {
+    file: Gd<FileAccess>,
+    chunk: PackedByteArray,
 }
 
+impl FileSource for GodotFile {
+    fn read_at(&mut self, offset: u64, count: usize) -> &[u8] {
+        if self.file.get_position() != offset {
+            self.file.seek(offset);
+            if self.file.get_position() != offset {
+                return &[];
+            }
+        }
+        self.chunk = self.file.get_buffer(count as i64);
+        self.chunk.as_slice()
+    }
+}
+
+fn open_resource(url: &str, scheme: GodotScheme, range_header: &str) -> Response<GodotFile> {
+    let Some(path) = parse_godot_url(url, scheme) else {
+        return Response::error(403, "Forbidden: Invalid path".into());
+    };
+    let godot_path = GString::from(&path);
+    let Some(file) = FileAccess::open(&godot_path, ModeFlags::READ) else {
+        return if FileAccess::file_exists(&godot_path) {
+            Response::error(500, format!("Failed to open file: {path}"))
+        } else {
+            Response::error(404, format!("File not found: {path}"))
+        };
+    };
+    let size = file.get_length();
+    let extension = Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let source = GodotFile {
+        file,
+        chunk: PackedByteArray::new(),
+    };
+    Response::file(source, size, get_mime_type(extension), range_header)
+}
+
+// CEF dispatches ordered reads on worker threads and cancellation on the IO
+// thread. Cloned handlers must share one cursor and one open file per request.
 #[derive(Clone)]
 pub struct GodotResourceHandler {
-    state: RefCell<ResourceState>,
+    state: Arc<Mutex<Option<Response<GodotFile>>>>,
     scheme: GodotScheme,
 }
 
 impl GodotResourceHandler {
     pub fn new(scheme: GodotScheme) -> Self {
         Self {
-            state: RefCell::new(ResourceState::default()),
+            state: Arc::default(),
             scheme,
         }
     }
 }
+
+// Returning true with zero bytes would promise an asynchronous continuation.
+// This handler performs synchronous reads and skips only.
+const ERR_FAILED: i32 = -2;
 
 wrap_resource_handler! {
     pub struct GodotResourceHandlerImpl {
@@ -261,134 +289,19 @@ wrap_resource_handler! {
             handle_request: Option<&mut ::std::os::raw::c_int>,
             _callback: Option<&mut cef::Callback>,
         ) -> ::std::os::raw::c_int {
-            let Some(request) = request else {
-                return false as _;
-            };
-
-            let url_cef = request.url();
-            let url = CefStringUtf16::from(&url_cef).to_string();
-
-            let mut state = self.handler.state.borrow_mut();
-
-            // Reject paths with traversal patterns (returns 403 Forbidden)
-            let godot_path = match parse_godot_url(&url, self.handler.scheme) {
-                Some(path) => path,
-                None => {
-                    state.status_code = 403;
-                    state.mime_type = "text/plain".to_string();
-                    state.response_content_type = "text/plain".to_string();
-                    let message = "Forbidden: Invalid path".to_string();
-                    state.data = message.as_bytes().to_vec();
-                    state.error_message = Some(message);
-
-                    if let Some(handle_request) = handle_request {
-                        *handle_request = true as _;
-                    }
-                    return true as _;
-                }
-            };
-            let gstring_path = GString::from(&godot_path);
-
-            if !FileAccess::file_exists(&gstring_path) {
-                state.status_code = 404;
-                state.mime_type = "text/plain".to_string();
-                state.response_content_type = "text/plain".to_string();
-                let message = format!("File not found: {}", godot_path);
-                state.data = message.as_bytes().to_vec();
-                state.error_message = Some(message);
-
-                if let Some(handle_request) = handle_request {
-                    *handle_request = true as _;
-                }
-                return true as _;
-            }
-
-            let range_header = request.header_by_name(Some(&"Range".into()));
-            let range_str = CefStringUtf16::from(&range_header).to_string();
-
-            match FileAccess::open(&gstring_path, ModeFlags::READ) {
-                Some(mut file) => {
-                    let file_size = file.get_length();
-                    state.total_file_size = file_size;
-
-                    let path = PathBuf::from(&godot_path);
-                    let extension = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("");
-                    state.mime_type = get_mime_type(extension).to_string();
-                    state.response_content_type = state.mime_type.clone();
-
-                    // Parse `Range` header. Supports single ranges ("bytes=start-end",
-                    // "bytes=start-", "bytes=-suffix_length") and multi-range requests
-                    // ("bytes=0-100,200-300").
-                    match parse_range_header(&range_str, file_size) {
-                        Some(ParsedRanges::Single(range)) => {
-                            if range.start >= file_size {
-                                state.status_code = 416;
-                                state.data = Vec::new();
-                                state.range_start = None;
-                                state.range_end = None;
-                                state.is_multipart = false;
-                            } else {
-                                let content_size_u64 = range.end.saturating_sub(range.start).saturating_add(1);
-                                let content_size = i64::try_from(content_size_u64).unwrap_or(i64::MAX);
-                                file.seek(range.start);
-                                let buffer = file.get_buffer(content_size);
-                                state.data = buffer.as_slice().to_vec();
-                                state.status_code = 206;
-                                state.range_start = Some(range.start);
-                                state.range_end = Some(range.end);
-                                state.is_multipart = false;
-                                state.offset = 0;
-                            }
-                        }
-                        Some(ParsedRanges::Multi(ranges)) => {
-                            // Set up streaming multipart response (data loaded on-demand during read)
-                            let stream_state = MultipartStreamState::new(
-                                ranges,
-                                &state.mime_type,
-                                file_size,
-                            );
-                            state.status_code = 206;
-                            state.response_content_type = format!(
-                                "multipart/byteranges; boundary={}",
-                                MULTIPART_BOUNDARY
-                            );
-                            state.range_start = None;
-                            state.range_end = None;
-                            state.is_multipart = true;
-                            state.file_path = Some(godot_path.clone());
-                            state.multipart_stream = Some(stream_state);
-                            state.data = Vec::new(); // Data will be streamed, not buffered
-                            state.offset = 0;
-                        }
-                        None => {
-                            let buffer_size = i64::try_from(file_size).unwrap_or(i64::MAX);
-                            let buffer = file.get_buffer(buffer_size);
-                            state.data = buffer.as_slice().to_vec();
-                            state.status_code = 200;
-                            state.range_start = None;
-                            state.range_end = None;
-                            state.is_multipart = false;
-                            state.offset = 0;
-                        }
-                    }
-                }
-                None => {
-                    state.status_code = 500;
-                    state.mime_type = "text/plain".to_string();
-                    state.response_content_type = "text/plain".to_string();
-                    let message = format!("Failed to open file: {}", godot_path);
-                    state.data = message.as_bytes().to_vec();
-                    state.error_message = Some(message);
-                }
-            }
-
             if let Some(handle_request) = handle_request {
                 *handle_request = true as _;
             }
-
+            let Some(request) = request else {
+                return false as _;
+            };
+            let url = CefStringUtf16::from(&request.url()).to_string();
+            let range_header = request.header_by_name(Some(&"Range".into()));
+            let range = CefStringUtf16::from(&range_header).to_string();
+            let Ok(mut state) = self.handler.state.lock() else {
+                return false as _;
+            };
+            *state = Some(open_resource(&url, self.handler.scheme, &range));
             true as _
         }
 
@@ -398,46 +311,40 @@ wrap_resource_handler! {
             response_length: Option<&mut i64>,
             _redirect_url: Option<&mut cef::CefStringUtf16>,
         ) {
-            let state = self.handler.state.borrow();
-
-            if let Some(response) = response {
-                response.set_status(state.status_code);
-
-                let status_text = match state.status_code {
-                    200 => "OK",
-                    206 => "Partial Content",
-                    403 => "Forbidden",
-                    404 => "Not Found",
-                    416 => "Range Not Satisfiable",
-                    500 => "Internal Server Error",
-                    _ => "Unknown",
-                };
-                response.set_status_text(Some(&status_text.into()));
-
-                response.set_mime_type(Some(&state.response_content_type.as_str().into()));
-
-                response.set_header_by_name(Some(&"Content-Type".into()), Some(&state.response_content_type.as_str().into()), true as _);
-                response.set_header_by_name(Some(&"Access-Control-Allow-Origin".into()), Some(&"*".into()), true as _);
-                response.set_header_by_name(Some(&"Accept-Ranges".into()), Some(&"bytes".into()), true as _);
-
-                if state.status_code == 206 && !state.is_multipart {
-                    if let (Some(start), Some(end)) = (state.range_start, state.range_end) {
-                        let value: CefStringUtf16 = format!("bytes {}-{}/{}", start, end, state.total_file_size).as_str().into();
-                        response.set_header_by_name(Some(&"Content-Range".into()), Some(&value), true as _);
-                    }
-                } else if state.status_code == 416 {
-                    let value: CefStringUtf16 = format!("bytes */{}", state.total_file_size).as_str().into();
-                    response.set_header_by_name(Some(&"Content-Range".into()), Some(&value), true as _);
-                }
+            let Ok(state) = self.handler.state.lock() else {
+                return;
+            };
+            let Some(resource) = state.as_ref() else {
+                return;
+            };
+            if let Some(length) = response_length {
+                *length = resource.length;
             }
-
-            if let Some(response_length) = response_length {
-                // For streaming multipart responses, use pre-calculated total size
-                if let Some(ref stream) = state.multipart_stream {
-                    *response_length = stream.total_size as i64;
-                } else {
-                    *response_length = state.data.len() as i64;
-                }
+            let Some(response) = response else {
+                return;
+            };
+            response.set_status(resource.status);
+            let status_text = match resource.status {
+                200 => "OK",
+                206 => "Partial Content",
+                403 => "Forbidden",
+                404 => "Not Found",
+                416 => "Range Not Satisfiable",
+                500 => "Internal Server Error",
+                _ => "Unknown",
+            };
+            response.set_status_text(Some(&status_text.into()));
+            let content_type = resource.content_type.as_str();
+            response.set_mime_type(Some(&content_type.into()));
+            let header = |key: &str, value: &str| {
+                response.set_header_by_name(Some(&key.into()), Some(&value.into()), true as _);
+            };
+            header("Content-Type", content_type);
+            header("Content-Length", &resource.length.to_string());
+            header("Access-Control-Allow-Origin", "*");
+            header("Accept-Ranges", "bytes");
+            if let Some(range) = &resource.content_range {
+                header("Content-Range", range);
             }
         }
 
@@ -448,82 +355,29 @@ wrap_resource_handler! {
             bytes_read: Option<&mut ::std::os::raw::c_int>,
             _callback: Option<&mut cef::ResourceReadCallback>,
         ) -> ::std::os::raw::c_int {
-            let mut state = self.handler.state.borrow_mut();
-
-            if data_out.is_null() {
+            let Some(bytes_read) = bytes_read else {
+                return false as _;
+            };
+            *bytes_read = 0;
+            if data_out.is_null() || bytes_to_read <= 0 {
                 return false as _;
             }
-
-            let bytes_to_read = bytes_to_read as usize;
-
-            // Handle streaming multipart responses
-            if state.multipart_stream.is_some() && state.file_path.is_some() {
-                let Some(file_path) = state.file_path.clone() else {
-                    if let Some(bytes_read) = bytes_read {
-                        *bytes_read = 0;
-                    }
-                    return false as _;
-                };
-                let mime_type = state.mime_type.clone();
-                let file_size = state.total_file_size;
-
-                let ResourceState {
-                    multipart_stream,
-                    open_file,
-                    ..
-                } = &mut *state;
-
-                let Some(stream_state) = multipart_stream.as_mut() else {
-                    if let Some(bytes_read) = bytes_read {
-                        *bytes_read = 0;
-                    }
-                    return false as _;
-                };
-
-                let written = read_multipart_streaming(
-                    stream_state,
-                    &file_path,
-                    &mime_type,
-                    file_size,
-                    open_file,
-                    data_out,
-                    bytes_to_read,
-                );
-
-                if let Some(bytes_read) = bytes_read {
-                    *bytes_read = written as _;
-                }
-
-                return (written > 0) as _;
-            }
-
-            // Handle buffered (non-streaming) responses
-            let remaining = state.data.len().saturating_sub(state.offset);
-
-            if remaining == 0 {
-                if let Some(bytes_read) = bytes_read {
-                    *bytes_read = 0;
-                }
+            let Ok(mut state) = self.handler.state.lock() else {
+                *bytes_read = ERR_FAILED;
                 return false as _;
-            }
-
-            let to_copy = remaining.min(bytes_to_read);
-
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    state.data.as_ptr().add(state.offset),
-                    data_out,
-                    to_copy,
-                );
-            }
-
-            state.offset += to_copy;
-
-            if let Some(bytes_read) = bytes_read {
-                *bytes_read = to_copy as _;
-            }
-
-            true as _
+            };
+            let Some(resource) = state.as_mut() else {
+                return false as _;
+            };
+            let result = resource.read(bytes_to_read as usize, |chunk| {
+                // SAFETY: CEF provides a writable buffer for bytes_to_read.
+                // The response bounds the chunk by that size and owns its data.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(chunk.as_ptr(), data_out, chunk.len());
+                }
+            });
+            *bytes_read = result.map_or(ERR_FAILED, |n| n as i32);
+            (*bytes_read > 0) as _
         }
 
         fn skip(
@@ -532,55 +386,27 @@ wrap_resource_handler! {
             bytes_skipped: Option<&mut i64>,
             _callback: Option<&mut cef::ResourceSkipCallback>,
         ) -> ::std::os::raw::c_int {
-            let mut state = self.handler.state.borrow_mut();
-
-            let bytes_to_skip = bytes_to_skip.max(0) as usize;
-
-            // Handle streaming multipart responses
-            if state.multipart_stream.is_some() {
-                let mime_type = state.mime_type.clone();
-                let file_size = state.total_file_size;
-                let Some(stream) = state.multipart_stream.as_mut() else {
-                    if let Some(bytes_skipped) = bytes_skipped {
-                        *bytes_skipped = 0;
-                    }
-                    return false as _;
-                };
-
-                let skipped = skip_multipart_streaming(
-                    stream,
-                    &mime_type,
-                    file_size,
-                    bytes_to_skip,
-                );
-
-                if let Some(bytes_skipped) = bytes_skipped {
-                    *bytes_skipped = skipped as i64;
-                }
-
-                return true as _;
+            let Some(bytes_skipped) = bytes_skipped else {
+                return false as _;
+            };
+            *bytes_skipped = i64::from(ERR_FAILED);
+            let Ok(mut state) = self.handler.state.lock() else {
+                return false as _;
+            };
+            let Some(resource) = state.as_mut() else {
+                return false as _;
+            };
+            let skipped = resource.skip(bytes_to_skip.max(0) as u64);
+            if skipped == 0 {
+                return false as _;
             }
-
-            // Handle buffered (non-streaming) responses
-            let remaining = state.data.len().saturating_sub(state.offset);
-            let to_skip = remaining.min(bytes_to_skip);
-
-            state.offset += to_skip;
-
-            if let Some(bytes_skipped) = bytes_skipped {
-                *bytes_skipped = to_skip as i64;
-            }
-
+            *bytes_skipped = skipped as i64;
             true as _
         }
 
         fn cancel(&self) {
-            let mut state = self.handler.state.borrow_mut();
-
-            // If a multipart stream is active, explicitly release its resources
-            if state.multipart_stream.is_some() {
-                state.multipart_stream = None;
-                state.open_file = None;
+            if let Ok(mut state) = self.handler.state.lock() {
+                *state = None;
             }
         }
     }

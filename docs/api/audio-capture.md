@@ -85,6 +85,9 @@ audio_player.stream = audio_stream
 #### `push_audio_to_playback(playback: AudioStreamGeneratorPlayback) -> int`
 
 Pushes buffered audio data from CEF to the given playback. Returns the number of frames pushed.
+Each call submits a batch that fits the available playback space. If the buffer is
+full or playback declines the batch, the call returns zero without consuming it.
+Capture keeps up to 100 packets and evicts the oldest on overflow.
 
 Call this method every frame in `_process()` to continuously feed audio data.
 

@@ -142,31 +142,11 @@ impl BrowserSession {
     /// Call every frame while the player is running.
     pub(crate) fn push_audio_to_playback(
         &self,
-        mut playback: Gd<godot::classes::AudioStreamGeneratorPlayback>,
+        playback: Gd<godot::classes::AudioStreamGeneratorPlayback>,
     ) -> i32 {
-        let Some(mut queue) = self
-            .audio_state()
-            .and_then(|audio| audio.packet_queue.lock().ok())
-        else {
-            return 0;
-        };
-
-        let mut total_frames = 0;
-        while let Some(mut packet) = queue.pop_front() {
-            for index in 0..packet.data.len() / 2 {
-                if !playback.can_push_buffer(1) {
-                    // Resume this packet on the next frame when the player has space.
-                    packet.data.drain(..index * 2);
-                    queue.push_front(packet);
-                    return total_frames;
-                }
-
-                let sample = index * 2;
-                playback.push_frame(Vector2::new(packet.data[sample], packet.data[sample + 1]));
-                total_frames += 1;
-            }
-        }
-        total_frames
+        self.audio_state().map_or(0, |audio| {
+            super::audio::push_audio_to_playback(&audio.packet_queue, playback)
+        })
     }
 
     /// Returns true if captured audio is waiting for playback.

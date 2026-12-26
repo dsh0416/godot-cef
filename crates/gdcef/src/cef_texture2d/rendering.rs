@@ -19,44 +19,9 @@ impl CefTexture2D {
     }
 
     pub(super) fn update_texture(&mut self) {
-        let Some(state) = &mut self.runtime.app_mut().state else {
-            return;
-        };
-
-        let software_had_dirty = match &state.render_mode {
-            RenderMode::Software { frame_buffer, .. } => {
-                let fb_dirty = frame_buffer.lock().ok().is_some_and(|fb| fb.dirty);
-                let popup_dirty =
-                    state.popup_state.lock().ok().is_some_and(|popup| {
-                        popup.visible && popup.dirty && !popup.buffer.is_empty()
-                    });
-                fb_dirty || popup_dirty
-            }
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            RenderMode::Accelerated { .. } => false,
-        };
-
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        let had_pending_copy =
-            if let RenderMode::Accelerated { render_state, .. } = &state.render_mode {
-                render_state
-                    .lock()
-                    .ok()
-                    .is_some_and(|rs| rs.has_pending_copy)
-            } else {
-                false
-            };
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        let had_pending_copy = false;
-
-        let has_replacement = self
-            .runtime
-            .update_primary_texture("CefTexture2D")
-            .is_some();
+        let update = self.runtime.update_primary_texture();
         let popup_changed = self.update_popup_composition();
-        let should_emit_changed =
-            software_had_dirty || has_replacement || had_pending_copy || popup_changed;
-        if should_emit_changed {
+        if popup_changed || !matches!(update, backend::TextureUpdate::Unchanged) {
             self.base_mut().emit_changed();
         }
         backend::queue_texture_publication(self.runtime.app());
@@ -79,6 +44,9 @@ impl CefTexture2D {
                     .visible
                     .then_some(Vector2::new(popup.rect.x as f32, popup.rect.y as f32))
             });
+            // DisplayServer calls can synchronize with the render thread.
+            let popup_position =
+                popup_position.map(|position| position * crate::utils::get_display_scale_factor());
             let Ok(mut render) = render_state.lock() else {
                 return false;
             };
@@ -88,7 +56,7 @@ impl CefTexture2D {
                     .filter(|_| render.popup_has_content)
                     .map(|rid| {
                         let rect = Rect2::new(
-                            position * crate::utils::get_display_scale_factor(),
+                            position,
                             Vector2::new(render.popup_width as f32, render.popup_height as f32),
                         );
                         (rid, rect)
