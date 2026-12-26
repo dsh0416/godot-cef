@@ -2,9 +2,7 @@ use super::*;
 
 impl CefTexture2D {
     pub(super) fn connect_runtime_hooks(&mut self) {
-        // CefTexture shuts down its helper during construction and drives that
-        // helper itself. Its queued installation must not start a second browser
-        // or double-tick the shared runtime.
+        // Shutdown may run before the deferred hook installation.
         if !self.runtime.runtime_enabled()
             || Engine::singleton().is_editor_hint()
             || self.process_hook.is_some()
@@ -71,21 +69,25 @@ impl CefTexture2D {
         }
         let logical_size = self.logical_size();
         let dpi = self.get_dpi();
-        self.runtime.try_create_browser(RuntimeCreateConfig {
-            logical_size,
-            dpi,
-            url: self.url.clone(),
-            enable_accelerated_osr: self.enable_accelerated_osr,
-            background_color: self.background_color,
-            popup_policy: self.popup_policy,
-            permission_policy: self.permission_policy,
-            dialog_policy: self.dialog_policy,
-            preload_script: self.preload_script.clone(),
-            preload_script_path: self.preload_script_path.clone(),
-            software_target_texture: Some(self.fallback_texture.clone()),
-            log_prefix: "CefTexture2D",
-        });
-        if self.runtime.app().state.is_none() {
+        if !self
+            .runtime
+            .try_create_browser(backend::BackendCreateParams {
+                max_fps: backend::get_max_fps(),
+                download_signals: false,
+                logical_size,
+                dpi,
+                url: self.url.to_string(),
+                enable_accelerated_osr: self.enable_accelerated_osr,
+                background_color: self.background_color,
+                popup_policy: self.popup_policy,
+                permission_policy: self.permission_policy,
+                dialog_policy: self.dialog_policy,
+                preload_script: self.preload_script.to_string(),
+                preload_script_path: self.preload_script_path.to_string(),
+                software_target_texture: Some(self.fallback_texture.clone()),
+                log_prefix: "CefTexture2D",
+            })
+        {
             return;
         }
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -124,7 +126,7 @@ impl CefTexture2D {
     pub(super) fn cleanup_instance(&mut self) {
         self.runtime.shutdown();
         self.disconnect_runtime_hooks();
-        self.cancel_active_touches();
+        self.runtime.cancel_active_touches();
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             if let Some(compositor) = self.popup_compositor.take() {

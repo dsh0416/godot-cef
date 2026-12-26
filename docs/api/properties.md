@@ -1,13 +1,12 @@
 # Properties
 
-The `CefTexture` node provides several properties for configuration and state management.
-Internally, `CefTexture` now keeps an internal `CefTexture2D` helper for shared
-settings/runtime-oriented operations, while still owning interaction-specific
-features (input routing, IME proxy, popup overlay, and signal emission).
+Each `CefTexture` node and `CefTexture2D` resource owns an independent browser
+session. Both use the same creation, settings and shutdown logic. A node starts
+creation after it enters the tree and has a positive size. It handles input
+routing, the IME proxy and the popup overlay.
 
-`CefTexture2D` is a render-first `Texture2D` resource variant and the shared
-foundation for runtime/settings behavior. It can be assigned directly to
-`Sprite2D.texture` and 3D material texture slots.
+The resource drives its own frame hooks. Assign it directly to
+`Sprite2D.texture` or a 3D material texture slot.
 
 ## Node Properties
 

@@ -549,16 +549,12 @@ pub struct BrowserState {
     pub downloads: crate::downloads::DownloadController,
 }
 
-/// CEF browser state and shared resources.
-///
-/// Contains an optional browser state (present when browser is active)
-/// and drag state that persists across browser lifecycle.
-/// Local Godot state (change detection, IME widgets) lives on CefTexture directly.
+/// Creating, Running and Closing each own one CEF retain. The other states
+/// own none, including when the browser is waiting to retry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LifecycleState {
     #[default]
     Uninitialized,
-    Retained,
     Creating,
     Running,
     Closing,
@@ -611,8 +607,6 @@ pub struct App {
     pub state: Option<BrowserState>,
     /// Current drag state for this browser.
     pub drag_state: DragState,
-    /// Tracks whether this instance currently holds one `cef_retain()` reference.
-    pub cef_retained: bool,
     /// Desired OSR visibility, retained even before browser creation.
     pub browser_hidden: bool,
     /// Tracks browser lifecycle transitions for invariant checks.
@@ -644,44 +638,36 @@ impl App {
     pub fn clear_runtime_state(&mut self) {
         self.state = None;
         self.drag_state = Default::default();
-        if self.cef_retained {
-            self.lifecycle_state = LifecycleState::Retained;
-        } else {
-            self.lifecycle_state = LifecycleState::Closed;
-        }
     }
 
-    /// Marks that this instance has successfully called `cef_retain()`.
-    pub fn mark_cef_retained(&mut self) {
-        self.cef_retained = true;
-        self.lifecycle_state = LifecycleState::Retained;
-    }
-
-    /// Returns whether this instance can start browser creation.
     pub fn can_create_browser(&self) -> bool {
         self.retry.ready(Instant::now())
-            && !matches!(
+            && self.state.is_none()
+            && matches!(
                 self.lifecycle_state,
-                LifecycleState::Creating | LifecycleState::Running
+                LifecycleState::Uninitialized | LifecycleState::Closed
             )
     }
 
     pub fn creation_failed(&mut self, error: &CefError) {
-        self.mark_browser_closed();
         self.retry.failed(error, Instant::now());
+        self.close(crate::cef_init::cef_release);
     }
 
     pub fn reset_creation_retry(&mut self) {
         self.retry = CreationRetry::Ready;
     }
 
-    /// Marks transition into browser creation.
-    pub fn begin_browser_create(&mut self) -> bool {
+    pub fn begin_browser_create(
+        &mut self,
+        retain: impl FnOnce() -> Result<(), CefError>,
+    ) -> Result<bool, CefError> {
         if !self.can_create_browser() {
-            return false;
+            return Ok(false);
         }
+        retain()?;
         self.lifecycle_state = LifecycleState::Creating;
-        true
+        Ok(true)
     }
 
     pub fn mark_browser_running(&mut self) {
@@ -693,22 +679,13 @@ impl App {
         self.lifecycle_state = LifecycleState::Closing;
     }
 
-    pub fn mark_browser_closed(&mut self) {
-        self.lifecycle_state = if self.cef_retained {
-            LifecycleState::Retained
-        } else {
-            LifecycleState::Closed
-        };
-    }
-
-    /// Releases CEF only when this instance currently owns a retain reference.
-    pub fn release_cef_if_retained(&mut self) {
-        if self.cef_retained {
-            crate::cef_init::cef_release();
-            self.cef_retained = false;
-            if self.state.is_none() {
-                self.lifecycle_state = LifecycleState::Closed;
-            }
+    pub fn close(&mut self, release: impl FnOnce()) {
+        let previous = std::mem::replace(&mut self.lifecycle_state, LifecycleState::Closed);
+        if matches!(
+            previous,
+            LifecycleState::Creating | LifecycleState::Running | LifecycleState::Closing
+        ) {
+            release();
         }
     }
 }
@@ -735,13 +712,13 @@ mod tests {
     #[test]
     fn conflicting_preload_waits_for_an_edit() {
         let mut app = App::default();
-        assert!(app.begin_browser_create());
+        assert!(app.can_create_browser());
         app.creation_failed(&CefError::ConflictingPreload);
         for _ in 0..120 {
-            assert!(!app.begin_browser_create());
+            assert!(!app.can_create_browser());
         }
         app.reset_creation_retry();
-        assert!(app.begin_browser_create());
+        assert!(app.can_create_browser());
     }
 
     #[test]
@@ -757,34 +734,41 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_state_transitions_are_explicit() {
-        let mut app = App::default();
-        assert_eq!(app.lifecycle_state(), LifecycleState::Uninitialized);
-
-        app.mark_cef_retained();
-        assert_eq!(app.lifecycle_state(), LifecycleState::Retained);
-        assert!(app.can_create_browser());
-
-        assert!(app.begin_browser_create());
-        assert_eq!(app.lifecycle_state(), LifecycleState::Creating);
-        assert!(!app.can_create_browser());
-
-        app.mark_browser_closed();
-        assert!(app.can_create_browser());
-        assert!(app.begin_browser_create());
-        assert_eq!(app.lifecycle_state(), LifecycleState::Creating);
-
-        app.mark_browser_running();
-        assert_eq!(app.lifecycle_state(), LifecycleState::Running);
-        assert!(!app.can_create_browser());
-
-        app.mark_browser_closing();
-        assert_eq!(app.lifecycle_state(), LifecycleState::Closing);
-
-        app.mark_browser_closed();
-        assert_eq!(app.lifecycle_state(), LifecycleState::Retained);
-
-        app.release_cef_if_retained();
-        assert_eq!(app.lifecycle_state(), LifecycleState::Closed);
+    fn creation_and_shutdown_balance_each_owners_retain() {
+        use std::cell::Cell;
+        let refs = Cell::new(0);
+        let retain = || {
+            refs.set(refs.get() + 1);
+            Ok(())
+        };
+        let release = || refs.set(refs.get() - 1);
+        let mut node = App::default();
+        let mut resource = App::default();
+        resource.close(release);
+        assert_eq!(refs.get(), 0);
+        assert!(
+            node.begin_browser_create(|| Err(CefError::ConflictingPreload))
+                .is_err()
+        );
+        node.close(release);
+        assert_eq!(refs.get(), 0);
+        for owner in [&mut node, &mut resource] {
+            assert!(matches!(owner.begin_browser_create(retain), Ok(true)));
+            assert_eq!(owner.lifecycle_state(), LifecycleState::Creating);
+            assert!(matches!(owner.begin_browser_create(retain), Ok(false)));
+            owner.mark_browser_running();
+            assert!(!owner.can_create_browser());
+        }
+        assert_eq!(refs.get(), 2);
+        node.mark_browser_closing();
+        assert!(!node.can_create_browser());
+        node.close(release);
+        node.close(release);
+        assert_eq!(refs.get(), 1);
+        assert_eq!(resource.lifecycle_state(), LifecycleState::Running);
+        assert!(matches!(node.begin_browser_create(retain), Ok(true)));
+        node.close(release);
+        resource.close(release);
+        assert_eq!(refs.get(), 0);
     }
 }

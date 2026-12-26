@@ -1,5 +1,6 @@
 mod accelerated_osr;
 mod browser;
+mod browser_session;
 mod cef_init;
 mod cef_ipc_inspector;
 mod cef_pump;

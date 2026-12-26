@@ -1,16 +1,25 @@
-use super::*;
+//! One browser session per Godot owner. Only the owner schedules frames and owns UI.
+pub(crate) mod backend;
+mod commands;
 
-impl CefTextureRuntime {
-    /// Builds the per-resource runtime wrapper.
-    ///
-    /// `runtime_enabled` is supplied by the owner and starts as
-    /// `!Engine::is_editor_hint()`: game and `--headless` runs may create a
-    /// browser and drive lifecycle, while editor tool instances stay inert.
-    /// [`Self::shutdown`] clears it permanently. `CefTexture` relies on that to
-    /// stop the runtime it borrows from an internal helper, so the helper's
-    /// deferred hook installation sees `false` and never starts a second
-    /// browser. The headless integration `lifecycle` case exercises
-    /// shutdown-before-deferred-startup.
+use crate::{browser::App, cef_init};
+use cef::{ImplBrowser, ImplFrame};
+use godot::prelude::*;
+use std::collections::HashMap;
+
+pub(crate) struct BrowserSession {
+    app: App,
+    last_size: Vector2,
+    last_dpi: f32,
+    last_max_fps: i32,
+    runtime_enabled: bool,
+    last_find_query: GString,
+    last_find_match_case: bool,
+    touch_id_map: HashMap<i32, i32>,
+    next_touch_id: i32,
+}
+
+impl BrowserSession {
     pub(crate) fn new(runtime_enabled: bool) -> Self {
         Self {
             app: App::default(),
@@ -18,6 +27,10 @@ impl CefTextureRuntime {
             last_dpi: 1.0,
             last_max_fps: 0,
             runtime_enabled,
+            last_find_query: GString::new(),
+            last_find_match_case: false,
+            touch_id_map: HashMap::new(),
+            next_touch_id: 0,
         }
     }
 
@@ -63,55 +76,39 @@ impl CefTextureRuntime {
         self.runtime_enabled = false;
     }
 
-    pub(crate) fn try_create_browser(&mut self, config: RuntimeCreateConfig) {
-        let RuntimeCreateConfig {
-            logical_size,
-            dpi,
-            url,
-            enable_accelerated_osr,
-            background_color,
-            popup_policy,
-            permission_policy,
-            dialog_policy,
-            preload_script,
-            preload_script_path,
-            software_target_texture,
-            log_prefix,
-        } = config;
-        if !self.runtime_enabled || self.app.state.is_some() || !self.app.can_create_browser() {
-            return;
+    pub(crate) fn apply_permission_policy(&self, policy: i32) {
+        if let Some(state) = self.app.state.as_ref() {
+            state
+                .permissions
+                .set_policy(crate::settings::resolve_permission_policy(policy));
         }
-        if let Err(e) = cef_init::cef_retain() {
-            self.app.creation_failed(&e);
-            godot::global::godot_error!("[{}] {}", log_prefix, e);
-            return;
+    }
+
+    /// Returns true only on the transition to Running. Retain exactly once per
+    /// attempt, and balance it here on failure or in cleanup on success.
+    pub(crate) fn try_create_browser(&mut self, params: backend::BackendCreateParams) -> bool {
+        if !self.runtime_enabled || params.logical_size.x <= 0.0 || params.logical_size.y <= 0.0 {
+            return false;
         }
-        self.app.mark_cef_retained();
-        let params = backend::BackendCreateParams {
-            logical_size,
-            dpi,
-            max_fps: backend::get_max_fps(),
-            url: url.to_string(),
-            enable_accelerated_osr,
-            background_color,
-            popup_policy,
-            permission_policy,
-            dialog_policy,
-            download_signals: false,
-            preload_script: preload_script.to_string(),
-            preload_script_path: preload_script_path.to_string(),
-            software_target_texture,
-            log_prefix,
-        };
+        match self.app.begin_browser_create(cef_init::cef_retain) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(e) => {
+                self.app.creation_failed(&e);
+                godot::global::godot_error!("[{}] {}", params.log_prefix, e);
+                return false;
+            }
+        }
         if let Err(e) = backend::try_create_browser(&mut self.app, &params) {
-            godot::global::godot_error!("[{}] {}", log_prefix, e);
             self.app.creation_failed(&e);
-            self.app.release_cef_if_retained();
-            return;
+            godot::global::godot_error!("[{}] {}", params.log_prefix, e);
+            return false;
         }
-        self.app.reset_creation_retry();
-        self.last_size = logical_size;
-        self.last_dpi = dpi;
+        self.app.mark_browser_running();
+        self.last_size = params.logical_size;
+        self.last_dpi = params.dpi;
+        self.last_max_fps = params.max_fps;
+        true
     }
 
     pub(crate) fn handle_max_fps_change(&mut self) {

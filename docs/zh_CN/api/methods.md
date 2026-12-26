@@ -31,8 +31,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## CefTexture2D 运行时辅助方法
 
-`CefTexture2D` 还提供运行时/浏览器控制相关的辅助方法。`CefTexture` 内部会使用
-这些能力，高级用户也可以直接调用：
+两个类都提供以下浏览器控制方法。
 
 - `eval(...)`
 - `go_back()`, `go_forward()`, `can_go_back()`, `can_go_forward()`

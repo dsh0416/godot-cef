@@ -33,8 +33,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## CefTexture2D Runtime Helpers
 
-`CefTexture2D` also exposes runtime/browser control helpers that `CefTexture`
-uses internally and advanced users can call directly:
+Both classes expose the same browser controls.
 
 - `eval(...)`
 - `go_back()`, `go_forward()`, `can_go_back()`, `can_go_forward()`
