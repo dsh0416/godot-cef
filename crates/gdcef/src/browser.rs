@@ -3,6 +3,7 @@
 //! This module contains the core state types used by CefTexture for managing
 //! the browser instance and rendering mode.
 
+use crate::error::CefError;
 use cef::ImplBrowser;
 use cef_app::{CursorType, FrameBuffer, PhysicalSize, PopupState};
 use godot::classes::{ImageTexture, Texture2D, Texture2Drd};
@@ -10,7 +11,7 @@ use godot::prelude::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cookie::CookieEvent;
 
@@ -545,6 +546,7 @@ pub struct BrowserState {
     /// Shared permission policy and pending callback ownership.
     pub permissions: crate::permissions::PermissionController,
     pub dialogs: crate::dialogs::DialogController,
+    pub downloads: crate::downloads::DownloadController,
 }
 
 /// CEF browser state and shared resources.
@@ -563,8 +565,48 @@ pub enum LifecycleState {
     Closed,
 }
 
+/// A conflict requires an edit. IO and device failures may recover on their own.
+#[derive(Default)]
+enum CreationRetry {
+    #[default]
+    Ready,
+    WaitForConfig,
+    Backoff {
+        until: Instant,
+        delay: Duration,
+    },
+}
+
+impl CreationRetry {
+    fn ready(&self, now: Instant) -> bool {
+        match self {
+            Self::Ready => true,
+            Self::WaitForConfig => false,
+            Self::Backoff { until, .. } => now >= *until,
+        }
+    }
+
+    fn failed(&mut self, error: &CefError, now: Instant) {
+        *self = match error {
+            CefError::ConflictingPreload => Self::WaitForConfig,
+            CefError::InvalidSize { .. } => Self::Ready,
+            _ => {
+                let delay = match self {
+                    Self::Backoff { delay, .. } => (*delay * 2).min(Duration::from_secs(30)),
+                    _ => Duration::from_secs(1),
+                };
+                Self::Backoff {
+                    until: now + delay,
+                    delay,
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct App {
+    retry: CreationRetry,
     /// Active browser state, present when a browser instance is running.
     pub state: Option<BrowserState>,
     /// Current drag state for this browser.
@@ -617,10 +659,20 @@ impl App {
 
     /// Returns whether this instance can start browser creation.
     pub fn can_create_browser(&self) -> bool {
-        !matches!(
-            self.lifecycle_state,
-            LifecycleState::Creating | LifecycleState::Running
-        )
+        self.retry.ready(Instant::now())
+            && !matches!(
+                self.lifecycle_state,
+                LifecycleState::Creating | LifecycleState::Running
+            )
+    }
+
+    pub fn creation_failed(&mut self, error: &CefError) {
+        self.mark_browser_closed();
+        self.retry.failed(error, Instant::now());
+    }
+
+    pub fn reset_creation_retry(&mut self) {
+        self.retry = CreationRetry::Ready;
     }
 
     /// Marks transition into browser creation.
@@ -633,6 +685,7 @@ impl App {
     }
 
     pub fn mark_browser_running(&mut self) {
+        self.reset_creation_retry();
         self.lifecycle_state = LifecycleState::Running;
     }
 
@@ -676,6 +729,30 @@ mod tests {
             assert!(app.state.is_none());
             assert!(!app.drag_state.is_drag_over);
             assert_eq!(app.drag_state.allowed_ops, 0);
+        }
+    }
+
+    #[test]
+    fn conflicting_preload_waits_for_an_edit() {
+        let mut app = App::default();
+        assert!(app.begin_browser_create());
+        app.creation_failed(&CefError::ConflictingPreload);
+        for _ in 0..120 {
+            assert!(!app.begin_browser_create());
+        }
+        app.reset_creation_retry();
+        assert!(app.begin_browser_create());
+    }
+
+    #[test]
+    fn transient_creation_failures_retry_with_capped_backoff() {
+        let mut retry = CreationRetry::default();
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            retry.failed(&CefError::BrowserCreationFailed(String::new()), now);
+            now += Duration::from_secs(seconds);
+            assert!(!retry.ready(now - Duration::from_millis(1)));
+            assert!(retry.ready(now));
         }
     }
 

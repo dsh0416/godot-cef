@@ -54,6 +54,7 @@ pub(crate) struct ClientQueues {
     pub enable_audio_capture: bool,
     pub permissions: crate::permissions::PermissionController,
     pub dialogs: crate::dialogs::DialogController,
+    pub downloads: crate::downloads::DownloadController,
 }
 
 impl ClientQueues {
@@ -62,6 +63,7 @@ impl ClientQueues {
         enable_audio_capture: bool,
         permission_policy: i32,
         dialog_policy: i32,
+        download_signals: bool,
     ) -> Self {
         use std::sync::atomic::AtomicBool;
         let event_queues = Arc::new(Mutex::new(EventQueues::new()));
@@ -76,6 +78,10 @@ impl ClientQueues {
             crate::settings::get_dialog_request_timeout(),
         );
         Self {
+            downloads: crate::downloads::DownloadController::new(
+                event_queues.clone(),
+                download_signals,
+            ),
             event_queues,
             source_drag: Arc::new(Mutex::new(crate::drag::SourceDragState::default())),
             audio_packet_queue: Arc::new(Mutex::new(VecDeque::new())),
@@ -875,12 +881,14 @@ wrap_life_span_handler! {
         popup_policy: crate::browser::PopupPolicyFlag,
         permissions: crate::permissions::PermissionController,
         dialogs: crate::dialogs::DialogController,
+        downloads: crate::downloads::DownloadController,
     }
 
     impl LifeSpanHandler {
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.permissions.invalidate("browser_closed");
             self.dialogs.close("browser_closed");
+            self.downloads.close();
         }
 
         fn on_before_popup(
@@ -946,7 +954,8 @@ impl_build_new!(
     event_queues: EventQueuesHandle,
     popup_policy: crate::browser::PopupPolicyFlag,
     permissions: crate::permissions::PermissionController,
-    dialogs: crate::dialogs::DialogController
+    dialogs: crate::dialogs::DialogController,
+    downloads: crate::downloads::DownloadController
 );
 
 wrap_load_handler! {
@@ -1195,6 +1204,7 @@ impl_build_new!(
 wrap_download_handler! {
     pub(crate) struct DownloadHandlerImpl {
         event_queues: EventQueuesHandle,
+        downloads: crate::downloads::DownloadController,
     }
 
     impl DownloadHandler {
@@ -1204,7 +1214,7 @@ wrap_download_handler! {
             _url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> ::std::os::raw::c_int {
-            true as _
+            self.downloads.enabled() as _
         }
 
         fn on_before_download(
@@ -1214,33 +1224,23 @@ wrap_download_handler! {
             suggested_name: Option<&CefString>,
             callback: Option<&mut cef::BeforeDownloadCallback>,
         ) -> ::std::os::raw::c_int {
-            if let Some(item) = download_item {
-                let url = CefStringUtf16::from(&item.url()).to_string();
-                let original_url = CefStringUtf16::from(&item.original_url()).to_string();
-                let suggested_file_name = suggested_name
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                let mime_type = CefStringUtf16::from(&item.mime_type()).to_string();
-                let total_bytes = item.total_bytes();
-                let id = item.id();
-
-                with_event_queues(&self.event_queues, |queues| {
-                    queues.download_requests.push_back(DownloadRequestEvent {
-                        id,
-                        url,
-                        original_url,
-                        suggested_file_name,
-                        mime_type,
-                        total_bytes,
-                    });
+            // Return handled even when declining. Returning false delegates
+            // to CEF's style-dependent default download behavior.
+            if let (Some(item), Some(callback)) = (download_item, callback) {
+                let event = DownloadRequestEvent {
+                    id: item.id(),
+                    url: CefStringUtf16::from(&item.url()).to_string(),
+                    original_url: CefStringUtf16::from(&item.original_url()).to_string(),
+                    suggested_file_name: suggested_name.map(|s| s.to_string()).unwrap_or_default(),
+                    mime_type: CefStringUtf16::from(&item.mime_type()).to_string(),
+                    total_bytes: item.total_bytes(),
+                };
+                let callback = callback.clone();
+                self.downloads.request(event, move |path| {
+                    callback.cont(Some(&CefStringUtf16::from(path)), 0);
                 });
-
-                if let Some(callback) = callback {
-                    let empty_path: cef::CefStringUtf16 = "".into();
-                    callback.cont(Some(&empty_path), 0);
-                }
             }
-            false as _
+            true as _
         }
 
         fn on_download_updated(
@@ -1249,7 +1249,7 @@ wrap_download_handler! {
             download_item: Option<&mut cef::DownloadItem>,
             _callback: Option<&mut cef::DownloadItemCallback>,
         ) {
-            if let Some(item) = download_item {
+            if self.downloads.enabled() && let Some(item) = download_item {
                 let id = item.id();
                 let url = CefStringUtf16::from(&item.url()).to_string();
                 let full_path = CefStringUtf16::from(&item.full_path()).to_string();
@@ -1260,6 +1260,9 @@ wrap_download_handler! {
                 let is_in_progress = item.is_in_progress() != 0;
                 let is_complete = item.is_complete() != 0;
                 let is_canceled = item.is_canceled() != 0;
+                if is_complete || is_canceled || item.is_interrupted() != 0 {
+                    self.downloads.cancel(id);
+                }
 
                 with_event_queues(&self.event_queues, |queues| {
                     queues.download_updates.push_back(DownloadUpdateEvent {
@@ -1280,7 +1283,10 @@ wrap_download_handler! {
     }
 }
 
-impl_build_new!(pub DownloadHandlerImpl => cef::DownloadHandler; event_queues: EventQueuesHandle);
+impl_build_new!(pub DownloadHandlerImpl => cef::DownloadHandler;
+    event_queues: EventQueuesHandle,
+    downloads: crate::downloads::DownloadController
+);
 
 wrap_request_handler! {
     pub(crate) struct RequestHandlerImpl {
@@ -1535,6 +1541,7 @@ fn build_client_handlers(
             popup_policy,
             queues.permissions.clone(),
             queues.dialogs.clone(),
+            queues.downloads.clone(),
         ),
         load_handler: LoadHandlerImpl::build(
             queues.event_queues.clone(),
@@ -1543,7 +1550,10 @@ fn build_client_handlers(
         find_handler: FindHandlerImpl::build(queues.event_queues.clone()),
         drag_handler: DragHandlerImpl::build(queues.event_queues.clone()),
         audio_handler,
-        download_handler: DownloadHandlerImpl::build(queues.event_queues.clone()),
+        download_handler: DownloadHandlerImpl::build(
+            queues.event_queues.clone(),
+            queues.downloads.clone(),
+        ),
         request_handler: RequestHandlerImpl::build(
             queues.event_queues.clone(),
             queues.permissions.clone(),

@@ -85,6 +85,9 @@ impl CefTexture2D {
             software_target_texture: Some(self.fallback_texture.clone()),
             log_prefix: "CefTexture2D",
         });
+        if self.runtime.app().state.is_none() {
+            return;
+        }
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if self.enable_accelerated_osr
             && let Some(state) = self.runtime.app_mut().state.as_mut()

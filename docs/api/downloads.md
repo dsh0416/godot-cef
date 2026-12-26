@@ -1,31 +1,34 @@
 # Downloads
 
-Godot CEF provides full control over file downloads initiated by web pages. When a user clicks a download link or a page triggers a download, CEF emits signals to Godot instead of automatically downloading the file. This gives you complete control over the download process.
+`CefTexture` emits `download_requested` when a page asks to save a file.
+Your application chooses whether to accept the request and which file to write.
+A standalone `CefTexture2D` declines downloads because it has no download signals.
 
-## How It Works
+## Answer a request
 
-When a download is requested in the browser:
+Use `info.id` on the same browser that emitted the signal. The first valid
+decision consumes the request. Later answers return `false`.
 
-1. CEF intercepts the download request
-2. The `download_requested` signal is emitted with file information
-3. Your code decides whether to proceed, show a dialog, or ignore
-4. If the download proceeds, `download_updated` signals track progress
-5. A final `download_updated` signal indicates completion or cancellation
+| Method | Result |
+| --- | --- |
+| `continue_download(id: int, absolute_path: String) -> bool` | Passes the full native file path, including the filename, to CEF. A return value of `true` acknowledges the decision. Check `download_updated` for the transfer result. |
+| `cancel_download(id: int) -> bool` | Declines a pending request. This method cannot stop an accepted transfer. |
+| `is_download_pending(id: int) -> bool` | Reports whether the request can still be answered. |
 
-```mermaid
-flowchart LR
-    A[Web Page] --> B[Download Link Click]
-    B --> C[download_requested]
-    C --> D[Your Handler]
-    D --> E[Download Progress]
-    E --> F[download_updated]
-```
+An empty or relative path returns `false` and leaves a pending request available
+for correction. Convert a Godot path with `ProjectSettings.globalize_path()`
+before passing it to CEF. The application must choose a writable destination
+and handle overwrite confirmation. Treat the server's suggested name as a label.
 
-::: warning
-Downloads do NOT start automatically. You must handle the `download_requested` signal and decide what to do with each download. This is a security feature that prevents unwanted file downloads.
-:::
+Each browser can hold up to 16 pending requests. Additional requests are
+declined. A request is canceled if there is no signal listener at dispatch,
+the browser closes, or 60 seconds pass without a decision. The shared CEF pump
+checks deadlines even when the node is paused. CEF may report progress before
+the request arrives, so use `is_download_pending()` to check a delayed answer.
 
 ## Basic Usage
+
+This example logs and declines each request. To save a file, use the confirmation dialog below.
 
 ```gdscript
 extends Control
@@ -42,8 +45,7 @@ func _on_download_requested(info: DownloadRequestInfo):
     print("  URL: ", info.url)
     print("  Type: ", info.mime_type)
     print("  Size: ", _format_bytes(info.total_bytes))
-    
-    # Show confirmation dialog, save to custom location, etc.
+    cef_texture.cancel_download(info.id)
 
 func _on_download_updated(info: DownloadUpdateInfo):
     if info.is_complete:
@@ -102,44 +104,59 @@ Emitted periodically during download progress and when the download completes or
 | `percent_complete` | `int` | Progress (0-100), or -1 if unknown |
 | `is_in_progress` | `bool` | `true` if still downloading |
 | `is_complete` | `bool` | `true` if successfully completed |
-| `is_canceled` | `bool` | `true` if canceled or failed |
+| `is_canceled` | `bool` | `true` if CEF reported cancellation |
 
 ## Common Use Cases
 
 ### Download Confirmation Dialog
 
+Add a `CefTexture` and a `FileDialog` as children of a `Control`. This example
+asks for a path and declines additional requests while the dialog is open.
+
 ```gdscript
-var pending_downloads: Dictionary = {}
+extends Control
+
+@onready var browser: CefTexture = $CefTexture
+@onready var picker: FileDialog = $FileDialog
+var pending_id := -1
+
+func _ready():
+    picker.access = FileDialog.ACCESS_FILESYSTEM
+    picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+    picker.file_selected.connect(_save)
+    picker.canceled.connect(_decline)
+    browser.download_requested.connect(_on_download_requested)
+    browser.download_updated.connect(_on_download_updated)
 
 func _on_download_requested(info: DownloadRequestInfo):
-    # Store the download info
-    pending_downloads[info.id] = info
-    
-    # Show confirmation dialog
-    var dialog = ConfirmationDialog.new()
-    dialog.dialog_text = "Download %s?\nSize: %s" % [
-        info.suggested_file_name,
-        _format_bytes(info.total_bytes)
-    ]
-    dialog.confirmed.connect(_on_download_confirmed.bind(info.id))
-    dialog.canceled.connect(_on_download_declined.bind(info.id))
-    add_child(dialog)
-    dialog.popup_centered()
+    if picker.visible:
+        browser.cancel_download(info.id)
+        return
+    pending_id = info.id
+    picker.current_file = "download.bin"
+    picker.popup_centered_ratio()
 
-func _on_download_confirmed(download_id: int):
-    var info = pending_downloads.get(download_id)
-    if info:
-        print("User approved download: ", info.suggested_file_name)
-        # NOTE: Starting downloads programmatically is not implemented yet.
-        # The API to accept/start downloads is still pending.
-        pending_downloads.erase(download_id)
+func _save(path: String):
+    var id := pending_id
+    pending_id = -1
+    if not browser.continue_download(id, path):
+        browser.cancel_download(id)
 
-func _on_download_declined(download_id: int):
-    pending_downloads.erase(download_id)
-    print("User declined download")
+func _decline():
+    if pending_id >= 0:
+        browser.cancel_download(pending_id)
+        pending_id = -1
+
+func _on_download_updated(info: DownloadUpdateInfo):
+    if info.is_complete:
+        print("Download complete: ", info.full_path)
+    elif info.is_canceled:
+        print("Download canceled: ", info.id)
 ```
 
 ### Download Progress UI
+
+This snippet tracks progress. Combine it with the decision handler above.
 
 ```gdscript
 extends Control
@@ -196,6 +213,8 @@ func _on_download_updated(info: DownloadUpdateInfo):
 
 ### Filter Downloads by Type
 
+In the confirmation dialog example, replace `if picker.visible:` with `if picker.visible or not _allow_type(info):`.
+
 ```gdscript
 const ALLOWED_MIME_TYPES = [
     "application/pdf",
@@ -206,24 +225,25 @@ const ALLOWED_MIME_TYPES = [
 
 const BLOCKED_EXTENSIONS = [".exe", ".bat", ".cmd", ".msi", ".scr"]
 
-func _on_download_requested(info: DownloadRequestInfo):
+func _allow_type(info: DownloadRequestInfo) -> bool:
     # Check MIME type
     if info.mime_type not in ALLOWED_MIME_TYPES:
         print("Blocked download - MIME type not allowed: ", info.mime_type)
-        return
+        return false
     
     # Check file extension
     var filename = info.suggested_file_name.to_lower()
     for ext in BLOCKED_EXTENSIONS:
         if filename.ends_with(ext):
             print("Blocked download - dangerous extension: ", ext)
-            return
+            return false
     
-    # Download is allowed
-    print("Allowing download: ", info.suggested_file_name)
+    return true
 ```
 
 ### Track Multiple Simultaneous Downloads
+
+This manager records status. A separate listener must still answer each download request.
 
 ```gdscript
 class_name DownloadManager
@@ -400,5 +420,5 @@ func is_download_safe(info: DownloadRequestInfo) -> bool:
 | `percent_complete` | `int` | Progress 0-100 (-1 if unknown) |
 | `is_in_progress` | `bool` | Currently downloading |
 | `is_complete` | `bool` | Successfully completed |
-| `is_canceled` | `bool` | Canceled or failed |
+| `is_canceled` | `bool` | Canceled |
 

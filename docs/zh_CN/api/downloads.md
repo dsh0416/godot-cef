@@ -1,31 +1,29 @@
 # 下载
 
-Godot CEF 允许你完全接管网页触发的文件下载。当用户点击下载链接或网页触发下载时，CEF 会先向 Godot 发出信号，而不是直接把文件下载到磁盘；由你决定是否允许、保存到哪里、如何展示进度等。
+网页请求保存文件时，`CefTexture` 发出 `download_requested` 信号。应用决定是否允许下载并指定保存路径。
+独立的 `CefTexture2D` 不提供下载信号，会拒绝下载。
 
-## 工作原理
+## 处理请求
 
-当网页触发下载时：
+用发出信号的浏览器实例和 `info.id` 回应请求。第一次有效回应会结束等待，重复回应返回 `false`。
 
-1. CEF 拦截下载请求
-2. 发出带有文件信息的 `download_requested` 信号
-3. 您的代码决定是继续、显示对话框还是忽略
-4. 如果下载继续，`download_updated` 信号跟踪进度
-5. 最终的 `download_updated` 信号表示完成或取消
+| 方法 | 作用 |
+| --- | --- |
+| `continue_download(id: int, absolute_path: String) -> bool` | 将包含文件名的系统绝对路径交给 CEF。返回 `true` 表示已接受请求，实际传输结果请查看 `download_updated`。 |
+| `cancel_download(id: int) -> bool` | 拒绝待处理的请求。此方法无法中止已接受的传输。 |
+| `is_download_pending(id: int) -> bool` | 查询请求是否仍可回应。 |
 
-```mermaid
-flowchart LR
-    A[Web Page] --> B[Download Link Click]
-    B --> C[download_requested]
-    C --> D[Your Handler]
-    D --> E[Download Progress]
-    E --> F[download_updated]
-```
+传入空路径或相对路径会返回 `false`，仍在等待的请求可重新指定路径。
+请先用 `ProjectSettings.globalize_path()` 转换 Godot 路径。应用负责选择可写的目标并确认是否覆盖现有文件。
+服务器建议的文件名仅供展示。
 
-::: warning
-下载**不会**自动开始。你必须处理 `download_requested` 信号并决定如何处理每个下载。这是一项安全机制，用于避免网站静默下载不需要的文件。
-:::
+每个浏览器最多保留 16 个待处理请求，超出部分会被拒绝。分发时没有监听器、
+浏览器关闭或 60 秒内未回应都会取消请求。节点暂停时，全局 CEF 消息泵仍会检查超时。
+CEF 可能在发出下载请求前就报告进度，延迟回应时可使用 `is_download_pending()` 查询状态。
 
 ## 基本用法
+
+此示例记录并拒绝每个请求。需要保存文件时，请改用下方的下载确认对话框。
 
 ```gdscript
 extends Control
@@ -42,8 +40,7 @@ func _on_download_requested(info: DownloadRequestInfo):
     print("  URL: ", info.url)
     print("  Type: ", info.mime_type)
     print("  Size: ", _format_bytes(info.total_bytes))
-    
-    # Show confirmation dialog, save to custom location, etc.
+    cef_texture.cancel_download(info.id)
 
 func _on_download_updated(info: DownloadUpdateInfo):
     if info.is_complete:
@@ -102,44 +99,59 @@ func _format_bytes(bytes: int) -> String:
 | `percent_complete` | `int` | 进度（0-100），如果未知则为 -1 |
 | `is_in_progress` | `bool` | 如果仍在下载则为 `true` |
 | `is_complete` | `bool` | 如果成功完成则为 `true` |
-| `is_canceled` | `bool` | 如果已取消或失败则为 `true` |
+| `is_canceled` | `bool` | CEF 报告取消时为 `true` |
 
 ## 常见用例
 
 ### 下载确认对话框
 
+在 `Control` 下添加 `CefTexture` 和 `FileDialog` 子节点。下面的示例会弹出文件选择框，
+并在对话框打开期间拒绝其他请求。
+
 ```gdscript
-var pending_downloads: Dictionary = {}
+extends Control
+
+@onready var browser: CefTexture = $CefTexture
+@onready var picker: FileDialog = $FileDialog
+var pending_id := -1
+
+func _ready():
+    picker.access = FileDialog.ACCESS_FILESYSTEM
+    picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+    picker.file_selected.connect(_save)
+    picker.canceled.connect(_decline)
+    browser.download_requested.connect(_on_download_requested)
+    browser.download_updated.connect(_on_download_updated)
 
 func _on_download_requested(info: DownloadRequestInfo):
-    # Store the download info
-    pending_downloads[info.id] = info
-    
-    # Show confirmation dialog
-    var dialog = ConfirmationDialog.new()
-    dialog.dialog_text = "Download %s?\nSize: %s" % [
-        info.suggested_file_name,
-        _format_bytes(info.total_bytes)
-    ]
-    dialog.confirmed.connect(_on_download_confirmed.bind(info.id))
-    dialog.canceled.connect(_on_download_declined.bind(info.id))
-    add_child(dialog)
-    dialog.popup_centered()
+    if picker.visible:
+        browser.cancel_download(info.id)
+        return
+    pending_id = info.id
+    picker.current_file = "download.bin"
+    picker.popup_centered_ratio()
 
-func _on_download_confirmed(download_id: int):
-    var info = pending_downloads.get(download_id)
-    if info:
-        print("User approved download: ", info.suggested_file_name)
-        # NOTE: Starting downloads programmatically is not implemented yet.
-        # The API to accept/start downloads is still pending.
-        pending_downloads.erase(download_id)
+func _save(path: String):
+    var id := pending_id
+    pending_id = -1
+    if not browser.continue_download(id, path):
+        browser.cancel_download(id)
 
-func _on_download_declined(download_id: int):
-    pending_downloads.erase(download_id)
-    print("User declined download")
+func _decline():
+    if pending_id >= 0:
+        browser.cancel_download(pending_id)
+        pending_id = -1
+
+func _on_download_updated(info: DownloadUpdateInfo):
+    if info.is_complete:
+        print("Download complete: ", info.full_path)
+    elif info.is_canceled:
+        print("Download canceled: ", info.id)
 ```
 
 ### 下载进度 UI
+
+此片段仅跟踪进度，请将其与上面的下载决策逻辑结合使用。
 
 ```gdscript
 extends Control
@@ -196,6 +208,8 @@ func _on_download_updated(info: DownloadUpdateInfo):
 
 ### 按类型过滤下载
 
+在确认对话框示例中，将 `if picker.visible:` 改为 `if picker.visible or not _allow_type(info):`。
+
 ```gdscript
 const ALLOWED_MIME_TYPES = [
     "application/pdf",
@@ -206,24 +220,25 @@ const ALLOWED_MIME_TYPES = [
 
 const BLOCKED_EXTENSIONS = [".exe", ".bat", ".cmd", ".msi", ".scr"]
 
-func _on_download_requested(info: DownloadRequestInfo):
+func _allow_type(info: DownloadRequestInfo) -> bool:
     # Check MIME type
     if info.mime_type not in ALLOWED_MIME_TYPES:
         print("Blocked download - MIME type not allowed: ", info.mime_type)
-        return
+        return false
     
     # Check file extension
     var filename = info.suggested_file_name.to_lower()
     for ext in BLOCKED_EXTENSIONS:
         if filename.ends_with(ext):
             print("Blocked download - dangerous extension: ", ext)
-            return
+            return false
     
-    # Download is allowed
-    print("Allowing download: ", info.suggested_file_name)
+    return true
 ```
 
 ### 跟踪多个同时下载
+
+此管理器只记录状态，仍需由单独的监听器回应每个下载请求。
 
 ```gdscript
 class_name DownloadManager
@@ -400,5 +415,5 @@ func is_download_safe(info: DownloadRequestInfo) -> bool:
 | `percent_complete` | `int` | 进度 0-100（如果未知则为 -1） |
 | `is_in_progress` | `bool` | 当前正在下载 |
 | `is_complete` | `bool` | 成功完成 |
-| `is_canceled` | `bool` | 已取消或失败 |
+| `is_canceled` | `bool` | 已取消 |
 

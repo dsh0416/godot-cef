@@ -103,8 +103,10 @@ browser.url = "https://example.com"
 ```
 
 `preload_script` and `preload_script_path` are mutually exclusive. If both are
-non-empty, browser creation fails with an error. If `preload_script_path` cannot
-be opened or is not valid UTF-8, browser creation also fails.
+non-empty, creation reports an error and waits for a change to either property.
+If the file cannot be opened or decoded as UTF-8, creation retries with an
+exponential delay starting at one second and capped at 30 seconds. Editing
+either property resets the delay.
 
 Preload only runs in the main frame. It does not run in iframes.
 

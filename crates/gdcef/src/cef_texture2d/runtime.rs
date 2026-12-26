@@ -82,6 +82,7 @@ impl CefTextureRuntime {
             return;
         }
         if let Err(e) = cef_init::cef_retain() {
+            self.app.creation_failed(&e);
             godot::global::godot_error!("[{}] {}", log_prefix, e);
             return;
         }
@@ -96,6 +97,7 @@ impl CefTextureRuntime {
             popup_policy,
             permission_policy,
             dialog_policy,
+            download_signals: false,
             preload_script: preload_script.to_string(),
             preload_script_path: preload_script_path.to_string(),
             software_target_texture,
@@ -103,9 +105,11 @@ impl CefTextureRuntime {
         };
         if let Err(e) = backend::try_create_browser(&mut self.app, &params) {
             godot::global::godot_error!("[{}] {}", log_prefix, e);
+            self.app.creation_failed(&e);
             self.app.release_cef_if_retained();
             return;
         }
+        self.app.reset_creation_retry();
         self.last_size = logical_size;
         self.last_dpi = dpi;
     }

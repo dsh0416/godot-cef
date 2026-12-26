@@ -99,8 +99,8 @@ browser.url = "https://example.com"
 ```
 
 `preload_script` 和 `preload_script_path` 互斥。如果两者都非空，浏览器创建
-会失败并输出错误。如果 `preload_script_path` 无法打开，或文件内容不是
-合法 UTF-8，浏览器创建也会失败。
+会报错，并等到任一属性发生变化后再尝试创建。如果文件无法打开或无法按
+UTF-8 解码，重试间隔从 1 秒开始逐次翻倍，最多 30 秒。修改任一属性会重置等待时间。
 
 Preload 只在主 Frame 执行，不会在 iframe 中执行。
 

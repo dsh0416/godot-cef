@@ -179,7 +179,8 @@ func _ready():
     browser.download_updated.connect(_on_download_updated)
 
 func _on_download_requested(info: DownloadRequestInfo):
-    print("Download: %s (%s)" % [info.suggested_file_name, info.mime_type])
+    print("Declining: ", info.suggested_file_name)
+    browser.cancel_download(info.id)
 
 func _on_download_updated(info: DownloadUpdateInfo):
     if info.is_complete:

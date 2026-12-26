@@ -408,6 +408,30 @@ impl CefTexture {
     #[signal]
     fn drag_entered(drag_data: Gd<crate::drag::DragDataInfo>, mask: i32);
 
+    fn download_controller(&self) -> Option<crate::downloads::DownloadController> {
+        self.with_app(|app| app.state.as_ref().map(|state| state.downloads.clone()))
+    }
+
+    /// Continue a pending download to an absolute native file path.
+    #[func]
+    pub fn continue_download(&self, id: u32, absolute_path: GString) -> bool {
+        self.download_controller()
+            .is_some_and(|downloads| downloads.accept(id, &absolute_path.to_string()))
+    }
+
+    /// Decline a pending download before it has been accepted.
+    #[func]
+    pub fn cancel_download(&self, id: u32) -> bool {
+        self.download_controller()
+            .is_some_and(|downloads| downloads.cancel(id))
+    }
+
+    #[func]
+    pub fn is_download_pending(&self, id: u32) -> bool {
+        self.download_controller()
+            .is_some_and(|downloads| downloads.is_pending(id))
+    }
+
     #[signal]
     fn download_requested(download_info: Gd<crate::cef_texture::signals::DownloadRequestInfo>);
 
