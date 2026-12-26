@@ -32,3 +32,16 @@ pub(crate) fn emit_events(events: &VecDeque<DisplayEvent>, mut emit: impl FnMut(
         }
     }
 }
+
+pub(crate) fn emit_popups(
+    events: &VecDeque<crate::browser::PopupRequestEvent>,
+    mut emit: impl FnMut(&[Variant]),
+) {
+    for event in events {
+        emit(&[
+            GString::from(&event.target_url).to_variant(),
+            event.disposition.get_raw().to_variant(),
+            event.user_gesture.to_variant(),
+        ]);
+    }
+}

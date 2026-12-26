@@ -7,8 +7,10 @@ use godot::prelude::*;
 
 use std::collections::VecDeque;
 
+use crate::browser::DebugIpcDirection;
 use crate::browser::{DebugIpcEvent, DragEvent, ImeEnableEvent, LoadingStateEvent};
 use crate::drag::DragDataInfo;
+use crate::ipc_queue::{IpcPayload, IpcQueue};
 
 macro_rules! emit_signal_variants {
     ($self:expr, $name:literal $(,)?) => {{
@@ -123,61 +125,29 @@ impl CookieInfo {
 }
 
 impl CefTexture {
-    /// Takes all queued events with a single lock and processes them.
-    ///
-    /// Uses `mem::take` to swap the entire `EventQueues` with an empty default,
-    /// releasing the lock before any signal emission.
+    /// Dispatch a bounded frame after releasing the event lock.
     pub(super) fn process_all_event_queues(&mut self) {
-        let Some(event_queues) =
-            self.with_app(|app| app.state.as_ref().map(|s| s.event_queues.clone()))
-        else {
+        let Some(batch) = self.runtime.drain_event_queues("CefTexture") else {
             return;
         };
-
-        // Take all events with a single lock, replacing with empty queues
-        let events = {
-            let Ok(mut queues) = event_queues.lock() else {
-                godot::global::godot_warn!(
-                    "[CefTexture] Failed to lock event queues while draining signals"
-                );
-                return;
-            };
-            std::mem::take(&mut *queues)
-        };
-
-        // Now process events without holding the lock
-        crate::display_events::emit_events(&events.display_events, |name, args| {
-            self.base_mut().emit_signal(name, args);
-        });
-        let dialogs = self.dialog_controller();
-        crate::dialog_info::emit_events(dialogs.as_ref(), &events, |name, args| {
-            if name != "dialog_request_finished"
-                && self.base().get_signal_connection_list(name).is_empty()
+        batch.emit_common(|name, args| {
+            if matches!(
+                name,
+                "permission_requested" | "js_dialog_requested" | "file_dialog_requested"
+            ) && self.base().get_signal_connection_list(name).is_empty()
             {
                 return false;
             }
             self.base_mut().emit_signal(name, args);
             true
         });
-        self.emit_message_signals(&events.messages);
-        self.emit_binary_message_signals(&events.binary_messages);
-        self.emit_data_message_signals(&events.data_messages);
-        self.emit_debug_ipc_signals(&events.debug_ipc_events);
+        let events = batch.events;
+        self.emit_ipc_signals(events.ipc, events.debug_ipc_events);
         self.emit_url_change_signals(&events.url_changes);
         self.emit_title_change_signals(&events.title_changes);
         self.emit_loading_state_signals(&events.loading_states);
         self.emit_console_message_signals(&events.console_messages);
         self.emit_drag_event_signals(&events.drag_events);
-        self.emit_popup_request_signals(&events.popup_requests);
-        for (request_id, result) in &events.permission_request_finished {
-            emit_signal_variants!(
-                self,
-                "permission_request_finished",
-                *request_id,
-                GString::from(result)
-            );
-        }
-        self.emit_permission_request_signals(&events.permission_requests);
         self.emit_find_result_signals(&events.find_results);
         self.emit_cookie_event_signals(&events.cookie_events);
         self.emit_download_request_signals(&events.download_requests);
@@ -191,37 +161,64 @@ impl CefTexture {
         }
     }
 
-    fn emit_message_signals(&mut self, messages: &VecDeque<String>) {
+    fn emit_ipc_signals(&mut self, ipc: IpcQueue, mut debug: VecDeque<DebugIpcEvent>) {
+        let (messages, dropped) = ipc.into_parts();
+        if dropped != 0 {
+            godot::global::godot_warn!(
+                "[CefTexture] Dropped {} invalid or over-budget IPC messages",
+                dropped
+            );
+        }
         for message in messages {
-            emit_signal_variants!(self, "ipc_message", GString::from(message));
-        }
-    }
-
-    fn emit_binary_message_signals(&mut self, messages: &VecDeque<Vec<u8>>) {
-        for data in messages {
-            let byte_array = PackedByteArray::from(data.as_slice());
-            emit_signal_variants!(self, "ipc_binary_message", byte_array);
-        }
-    }
-
-    fn emit_data_message_signals(&mut self, messages: &VecDeque<Vec<u8>>) {
-        for data in messages {
-            match crate::ipc_data::decode_cbor_bytes_to_variant(data) {
-                Ok(variant) => {
-                    self.base_mut().emit_signal("ipc_data_message", &[variant]);
+            let timestamp = message.timestamp_unix_ms;
+            let preview = match message.payload {
+                IpcPayload::Text(text) => {
+                    emit_signal_variants!(self, "ipc_message", GString::from(&text));
+                    timestamp.map(|_| DebugIpcEvent::text(DebugIpcDirection::ToGodot, &text))
                 }
-                Err(err) => {
-                    godot::global::godot_warn!(
-                        "[CefTexture] Failed to decode IPC data message: {}",
-                        err
+                IpcPayload::Binary(bytes) => {
+                    emit_signal_variants!(
+                        self,
+                        "ipc_binary_message",
+                        PackedByteArray::from(bytes.as_slice())
                     );
+                    timestamp.map(|_| DebugIpcEvent::binary(DebugIpcDirection::ToGodot, &bytes))
                 }
+                IpcPayload::Data(bytes) => {
+                    match crate::ipc_data::decode_cbor_bytes_to_variant(&bytes) {
+                        Ok(variant) => {
+                            let preview = timestamp.map(|_| {
+                                DebugIpcEvent::data_from_variant(
+                                    DebugIpcDirection::ToGodot,
+                                    &variant,
+                                    bytes.len(),
+                                )
+                            });
+                            self.base_mut().emit_signal("ipc_data_message", &[variant]);
+                            preview
+                        }
+                        Err(err) => {
+                            godot::global::godot_warn!(
+                                "[CefTexture] Failed to decode IPC data message: {}",
+                                err
+                            );
+                            None
+                        }
+                    }
+                }
+            };
+            if let (Some(mut event), Some(received)) = (preview, timestamp) {
+                event.timestamp_unix_ms = received;
+                debug.push_back(event);
             }
         }
-    }
 
-    fn emit_debug_ipc_signals(&mut self, events: &VecDeque<DebugIpcEvent>) {
-        for event in events {
+        // Outbound previews are recorded at send time. Combine them with this
+        // frame's incoming previews using their original arrival timestamps.
+        debug
+            .make_contiguous()
+            .sort_by_key(|event| event.timestamp_unix_ms);
+        for event in debug {
             let mut payload = godot::builtin::VarDictionary::new();
             payload.set("direction", &GString::from(event.direction.as_str()));
             payload.set("lane", &GString::from(event.lane.as_str()));
@@ -340,48 +337,6 @@ impl CefTexture {
                     });
                 }
             }
-        }
-    }
-
-    fn emit_popup_request_signals(&mut self, events: &VecDeque<crate::browser::PopupRequestEvent>) {
-        for event in events {
-            emit_signal_variants!(
-                self,
-                "popup_requested",
-                GString::from(&event.target_url),
-                event.disposition.get_raw(),
-                event.user_gesture
-            );
-        }
-    }
-
-    fn emit_permission_request_signals(
-        &mut self,
-        events: &VecDeque<crate::browser::PermissionRequestEvent>,
-    ) {
-        for event in events {
-            if !self.is_permission_pending(event.request_id) {
-                continue;
-            }
-            if self
-                .base()
-                .get_signal_connection_list("permission_requested")
-                .is_empty()
-            {
-                if let Some(permissions) =
-                    self.with_app(|app| app.state.as_ref().map(|state| state.permissions.clone()))
-                {
-                    permissions.dismiss_request(event.request_id);
-                }
-                continue;
-            }
-            emit_signal_variants!(
-                self,
-                "permission_requested",
-                GString::from(&event.permission_type),
-                GString::from(&event.url),
-                event.request_id
-            );
         }
     }
 

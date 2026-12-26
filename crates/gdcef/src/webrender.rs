@@ -63,10 +63,13 @@ impl ClientQueues {
         enable_audio_capture: bool,
         permission_policy: i32,
         dialog_policy: i32,
-        download_signals: bool,
+        node_events: bool,
     ) -> Self {
         use std::sync::atomic::AtomicBool;
-        let event_queues = Arc::new(Mutex::new(EventQueues::new()));
+        let event_queues = Arc::new(Mutex::new(EventQueues {
+            node_events,
+            ..EventQueues::new()
+        }));
         let permissions = crate::permissions::PermissionController::new(
             event_queues.clone(),
             permission_policy,
@@ -78,10 +81,7 @@ impl ClientQueues {
             crate::settings::get_dialog_request_timeout(),
         );
         Self {
-            downloads: crate::downloads::DownloadController::new(
-                event_queues.clone(),
-                download_signals,
-            ),
+            downloads: crate::downloads::DownloadController::new(event_queues.clone(), node_events),
             event_queues,
             source_drag: Arc::new(Mutex::new(crate::drag::SourceDragState::default())),
             audio_packet_queue: Arc::new(Mutex::new(VecDeque::new())),
@@ -262,13 +262,16 @@ fn handle_start_dragging(
     };
     let drag_info = extract_drag_data_info(drag_data);
     if !with_event_queues(event_queues, |queues| {
-        queues.drag_events.push_back(DragEvent::Started {
-            session_id,
-            drag_data: drag_info,
-            x,
-            y,
-            allowed_ops,
-        });
+        queues.notify(
+            |q| &mut q.drag_events,
+            DragEvent::Started {
+                session_id,
+                drag_data: drag_info,
+                x,
+                y,
+                allowed_ops,
+            },
+        );
     }) {
         state.finish(Some(session_id));
         return 0;
@@ -279,9 +282,12 @@ fn handle_start_dragging(
 /// Common helper for update_drag_cursor implementation.
 fn handle_update_drag_cursor(operation: DragOperationsMask, event_queues: &EventQueuesHandle) {
     with_event_queues(event_queues, |queues| {
-        queues.drag_events.push_back(DragEvent::UpdateCursor {
-            operation: drag_ops_to_u32(operation),
-        });
+        queues.notify(
+            |q| &mut q.drag_events,
+            DragEvent::UpdateCursor {
+                operation: drag_ops_to_u32(operation),
+            },
+        );
     });
 }
 
@@ -569,7 +575,7 @@ wrap_drag_handler! {
                 if let Ok(mut queues) = self.event_queues.lock() {
                     let mask: u32 = crate::cef_raw_to_u32!(mask.as_ref().0);
 
-                    queues.drag_events.push_back(DragEvent::Entered {
+                    queues.notify(|q| &mut q.drag_events, DragEvent::Entered {
                         drag_data: drag_info,
                         mask,
                     });
@@ -631,7 +637,7 @@ wrap_display_handler! {
             if let Some(url) = url {
                 let url_str = url.to_string();
                 with_event_queues(&self.event_queues, |queues| {
-                    queues.url_changes.push_back(url_str);
+                    queues.notify(|q| &mut q.url_changes, url_str);
                 });
             }
         }
@@ -644,7 +650,7 @@ wrap_display_handler! {
             if let Some(title) = title {
                 let title_str = title.to_string();
                 with_event_queues(&self.event_queues, |queues| {
-                    queues.title_changes.push_back(title_str);
+                    queues.notify(|q| &mut q.title_changes, title_str);
                 });
             }
         }
@@ -662,7 +668,7 @@ wrap_display_handler! {
             let level: u32 = crate::cef_raw_to_u32!(level.get_raw());
 
             with_event_queues(&self.event_queues, |queues| {
-                queues.console_messages.push_back(ConsoleMessageEvent {
+                queues.notify(|q| &mut q.console_messages, ConsoleMessageEvent {
                     level,
                     message: message_str,
                     source: source_str,
@@ -681,7 +687,7 @@ wrap_display_handler! {
         ) -> i32 {
             let text = text.map(|text| text.to_string()).unwrap_or_default();
             with_event_queues(&self.event_queues, |queues| {
-                queues.display_events.push_back(DisplayEvent::Tooltip(text));
+                queues.display(DisplayEvent::Tooltip(text));
             });
             // Godot decides how to display tooltips for an off-screen browser.
             true as _
@@ -693,7 +699,7 @@ wrap_display_handler! {
             fullscreen: i32,
         ) {
             with_event_queues(&self.event_queues, |queues| {
-                queues.display_events.push_back(DisplayEvent::Fullscreen(fullscreen != 0));
+                queues.display(DisplayEvent::Fullscreen(fullscreen != 0));
             });
         }
 
@@ -703,7 +709,7 @@ wrap_display_handler! {
             progress: f64,
         ) {
             with_event_queues(&self.event_queues, |queues| {
-                queues.display_events.push_back(DisplayEvent::LoadingProgress(progress));
+                queues.display(DisplayEvent::LoadingProgress(progress));
             });
         }
 
@@ -714,7 +720,7 @@ wrap_display_handler! {
         ) {
             let message = value.map(|value| value.to_string()).unwrap_or_default();
             with_event_queues(&self.event_queues, |queues| {
-                queues.display_events.push_back(DisplayEvent::StatusMessage(message));
+                queues.display(DisplayEvent::StatusMessage(message));
             });
         }
 
@@ -725,7 +731,7 @@ wrap_display_handler! {
         ) {
             let urls = copy_dialog_strings(icon_urls);
             with_event_queues(&self.event_queues, |queues| {
-                queues.display_events.push_back(DisplayEvent::FaviconUrls(urls));
+                queues.display(DisplayEvent::FaviconUrls(urls));
             });
         }
     }
@@ -931,7 +937,7 @@ wrap_life_span_handler! {
                 popup_policy::SIGNAL_ONLY => {
                     // Queue the event for GDScript to handle
                     with_event_queues(&self.event_queues, |queues| {
-                        queues.popup_requests.push_back(PopupRequestEvent {
+                        queues.notify(|q| &mut q.popup_requests, PopupRequestEvent {
                             target_url: url,
                             disposition: target_disposition,
                             user_gesture: user_gesture != 0,
@@ -983,7 +989,7 @@ wrap_load_handler! {
             {
                 let url = CefStringUtf16::from(&frame.url()).to_string();
                 with_event_queues(&self.event_queues, |queues| {
-                    queues.loading_states.push_back(LoadingStateEvent::Started { url });
+                    queues.notify(|q| &mut q.loading_states, LoadingStateEvent::Started { url });
                 });
             }
         }
@@ -999,7 +1005,7 @@ wrap_load_handler! {
             {
                 let url = CefStringUtf16::from(&frame.url()).to_string();
                 with_event_queues(&self.event_queues, |queues| {
-                    queues.loading_states.push_back(LoadingStateEvent::Finished {
+                    queues.notify(|q| &mut q.loading_states, LoadingStateEvent::Finished {
                         url,
                         http_status_code,
                     });
@@ -1027,7 +1033,7 @@ wrap_load_handler! {
                 // Use the get_raw() method to safely convert Errorcode to i32
                 let error_code_i32: i32 = error_code.get_raw();
                 with_event_queues(&self.event_queues, |queues| {
-                    queues.loading_states.push_back(LoadingStateEvent::Error {
+                    queues.notify(|q| &mut q.loading_states, LoadingStateEvent::Error {
                         url,
                         error_code: error_code_i32,
                         error_text,
@@ -1059,7 +1065,7 @@ wrap_find_handler! {
             final_update: ::std::os::raw::c_int,
         ) {
             with_event_queues(&self.event_queues, |queues| {
-                queues.find_results.push_back(FindResultEvent {
+                queues.notify(|q| &mut q.find_results, FindResultEvent {
                     count,
                     active_index: active_match_ordinal,
                     final_update: final_update != 0,
@@ -1265,7 +1271,11 @@ wrap_download_handler! {
                 }
 
                 with_event_queues(&self.event_queues, |queues| {
-                    queues.download_updates.push_back(DownloadUpdateEvent {
+                    if is_in_progress && let Some(last) = queues.download_updates.back()
+                        && last.id == id && last.is_in_progress {
+                        queues.download_updates.pop_back();
+                    }
+                    queues.notify(|q| &mut q.download_updates, DownloadUpdateEvent {
                         id,
                         url,
                         full_path,
@@ -1333,7 +1343,7 @@ wrap_request_handler! {
             };
 
             with_event_queues(&self.event_queues, |queues| {
-                queues.render_process_terminated.push_back((reason.to_string(), status));
+                queues.notify(|q| &mut q.render_process_terminated, (reason.to_string(), status));
             });
         }
     }

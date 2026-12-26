@@ -42,8 +42,8 @@
 `js_dialog_requested`、`dialog_request_finished` 及相同的对话框应答方法。
 两种浏览器都提供 tooltip、全屏、加载进度、状态消息和 favicon URL 信号，
 参见[显示事件与可见性](./display-events.md)。
-该资源不提供 `load_finished`、`title_changed`、
-`console_message` 或 `popup_requested` 等其他浏览器事件信号。
+两种浏览器在 `popup_policy` 为 `SignalOnly` 时都会发出 `popup_requested`。
+`load_finished`、`title_changed` 和 `console_message` 仅在节点上提供。
 需要详细的加载完成 / 错误通知时，请使用 `CefTexture` 节点。
 
 `CefTexture2D` 也提供可选的底层 `forward_*` 输入辅助方法。

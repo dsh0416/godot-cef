@@ -59,7 +59,7 @@ impl CefTexture {
             popup_policy: self.popup_policy,
             permission_policy: self.permission_policy,
             dialog_policy: self.dialog_policy,
-            download_signals: true,
+            node_events: true,
             preload_script: self.preload_script.to_string(),
             preload_script_path: self.preload_script_path.to_string(),
             software_target_texture: None,

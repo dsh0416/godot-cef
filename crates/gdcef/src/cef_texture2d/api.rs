@@ -1,6 +1,9 @@
 #[godot_api]
 impl CefTexture2D {
     #[signal]
+    fn popup_requested(url: GString, disposition: i32, user_gesture: bool);
+
+    #[signal]
     fn tooltip_changed(text: GString);
 
     #[signal]

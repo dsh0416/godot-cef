@@ -37,21 +37,39 @@
       case "/blank":
         await report({ type: "navigated" });
         break;
-      case "/js":
-        window.onIpcMessage = (value) => {
-          report({ type: "ipc_received", lane: "text", value }).catch(fail);
-          window.sendIpcMessage(value);
+      case "/js": {
+        const preload = window.__gdcef_preload === true;
+        const received = new Map();
+        function receive(lane, payload) {
+          const value = lane === "binary" ? Array.from(new Uint8Array(payload)) : payload;
+          report({ type: "ipc_received", lane, value }).catch(fail);
+          if (received.has(lane)) return fail(`Duplicate ${lane} message`);
+          received.set(lane, payload);
+          if (received.size !== 3) return;
+
+          // One JS turn, deliberately different from the old per-lane drain order.
+          window.sendIpcData(received.get("data"));
+          window.sendIpcMessage(received.get("text"));
+          window.sendIpcBinaryMessage(received.get("binary"));
+          report({ type: "ipc_batch_sent" }).catch(fail);
+        }
+        window.onIpcMessage = (value) => receive("text", value);
+        window.onIpcBinaryMessage = (value) => receive("binary", value);
+        window.onIpcDataMessage = (value) => receive("data", value);
+
+        const popup = document.createElement("button");
+        popup.style.cssText = "position:absolute;left:16px;top:16px;width:200px;height:40px";
+        popup.textContent = "Open popup";
+        popup.onclick = (event) => {
+          window.open(`/blank?run=${encodeURIComponent(run)}`, "_blank");
+          report({ type: "popup_click", trusted: event.isTrusted }).catch(fail);
         };
-        window.onIpcBinaryMessage = (value) => {
-          report({ type: "ipc_received", lane: "binary", value: Array.from(new Uint8Array(value)) }).catch(fail);
-          window.sendIpcBinaryMessage(value);
-        };
-        window.onIpcDataMessage = (value) => {
-          report({ type: "ipc_received", lane: "data", value }).catch(fail);
-          window.sendIpcData(value);
-        };
-        await report({ type: "js_ready", preload: window.__gdcef_preload === true });
+        document.body.append(popup);
+        // Let CEF publish the hit-test data before the harness sends mouse input.
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await report({ type: "js_ready", preload, popupHit: document.elementFromPoint(50, 34) === popup });
         break;
+      }
       case "/lifecycle":
         await report({ type: "lifecycle_ready", generation: Number(params.get("generation")), preload: window.__gdcef_preload === true });
         break;

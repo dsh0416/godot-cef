@@ -1,5 +1,15 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct IpcState {
+    sent: bool,
+    resumed: bool,
+    popup_clicked: bool,
+    pub(super) popup_received: bool,
+    pub(super) received: BTreeMap<String, usize>,
+    pub(super) order: Vec<&'static str>,
+}
+
 fn data_payload() -> Variant {
     let mut data = VarDictionary::new();
     data.set("text", "typed:✓");
@@ -44,7 +54,8 @@ impl Runner {
             matched,
             format!("{lane} IPC must preserve payload in the browser-to-Godot round trip"),
         );
-        let count = self.ipc_received.entry(lane.into()).or_default();
+        self.ipc.order.push(lane);
+        let count = self.ipc.received.entry(lane.into()).or_default();
         *count += 1;
         let count = *count;
         self.check(
@@ -53,8 +64,28 @@ impl Runner {
         );
     }
 
+    pub(super) fn popup_requested(&mut self, args: &[Variant]) {
+        self.check(
+            self.ipc.popup_clicked && !self.ipc.popup_received,
+            "SignalOnly must deliver one popup_requested per click",
+        );
+        self.ipc.popup_received = true;
+        let [url, disposition, user_gesture] = args else {
+            self.fail("popup_requested must carry URL, disposition and user gesture");
+            return;
+        };
+        let expected = format!("{}/blank?run={}", self.origin, self.run);
+        self.check(
+            url.try_to::<GString>()
+                .is_ok_and(|url| url.to_string() == expected)
+                && disposition.try_to::<i64>().is_ok()
+                && user_gesture.try_to::<bool>().is_ok_and(|gesture| gesture),
+            format!("Unexpected popup_requested arguments: {args:?}"),
+        );
+    }
+
     pub(super) fn tick_ipc(&mut self) {
-        if !self.ipc_sent {
+        if !self.ipc.sent {
             let ready = self
                 .web_events
                 .iter()
@@ -67,7 +98,16 @@ impl Runner {
                 ready["preload"] == true,
                 "Preload must execute before the page's initial script",
             );
-            self.ipc_sent = true;
+            self.check(
+                ready["popupHit"] == true,
+                "Popup button must be ready for input",
+            );
+            self.ipc.sent = true;
+            // Hold only the node's signal drain. The shared CEF pump, renderer
+            // and HTTP fixture keep running while the three echoes accumulate.
+            if self.class == "CefTexture" {
+                self.call("set_process", &[false.to_variant()]);
+            }
             self.call("send_ipc_message", &[TEXT.to_variant()]);
             self.call(
                 "send_ipc_binary_message",
@@ -75,6 +115,23 @@ impl Runner {
             );
             self.call("send_ipc_data", &[data_payload()]);
             self.eval("window.report({type:'js_eval',value:6*7})");
+        }
+        if !self.ipc.resumed {
+            if !self
+                .web_events
+                .iter()
+                .any(|event| event["type"] == "ipc_batch_sent")
+            {
+                return;
+            }
+            if self.class == "CefTexture" {
+                self.check(
+                    self.ipc.order.is_empty(),
+                    "A paused node must defer IPC signals",
+                );
+                self.call("set_process", &[true.to_variant()]);
+            }
+            self.ipc.resumed = true;
         }
         let receipts: Vec<_> = self
             .web_events
@@ -90,9 +147,28 @@ impl Runner {
         if receipts.len() < 3 || evaluated.is_none() {
             return;
         }
-        if self.class == "CefTexture" && self.ipc_received.len() < 3 {
+        if self.class == "CefTexture" && (self.ipc.received.len() < 3 || self.load_finished == 0) {
             return;
         }
+        if !self.ipc.popup_clicked {
+            self.ipc.popup_clicked = true;
+            self.dialog_click(Vector2::new(50.0, 34.0));
+            return;
+        }
+        if !self.ipc.popup_received {
+            return;
+        }
+        let Some(click) = self
+            .web_events
+            .iter()
+            .find(|event| event["type"] == "popup_click")
+        else {
+            return;
+        };
+        self.check(
+            click["trusted"] == true,
+            "The popup must originate from a trusted browser click",
+        );
         self.check(
             receipts.len() == 3,
             "Page must receive exactly three IPC messages",
@@ -119,6 +195,13 @@ impl Runner {
             "eval must execute JavaScript and produce its HTTP report",
         );
         if self.class == "CefTexture" {
+            self.check(
+                self.ipc.order == ["data", "text", "binary"],
+                format!(
+                    "Mixed IPC signals must follow renderer order, got {:?}",
+                    self.ipc.order
+                ),
+            );
             self.check(
                 self.load_finished > 0,
                 "CefTexture must deliver real load_finished callbacks",

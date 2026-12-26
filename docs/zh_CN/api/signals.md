@@ -2,7 +2,7 @@
 
 `CefTexture` 会发出一系列信号，用于通知游戏侧浏览器事件与状态变化。
 
-下方的显示、权限及文件 / JavaScript 对话框信号也适用于 `CefTexture2D`。
+下方的显示、弹窗、权限及文件 / JavaScript 对话框信号也适用于 `CefTexture2D`。
 Godot 界面示例见[显示事件与可见性](./display-events.md)、[权限](./permissions.md)
 和[对话框](./dialogs.md)。
 
@@ -19,6 +19,19 @@ Godot 界面示例见[显示事件与可见性](./display-events.md)、[权限](
 | `favicon_urls_changed(urls: PackedStringArray)` | 候选 favicon URL 变化。空数组用于清除候选项，不会自动下载图像。 |
 
 tooltip、进度条、全屏、状态栏和 favicon URL 示例见[显示事件与可见性](./display-events.md)。
+
+## 投递顺序和积压处理
+
+`CefTexture` 按到达顺序投递文本、二进制和结构化 IPC 消息。每个节点最多缓存
+1,024 条或 16 MiB 的 UTF-8 及二进制数据。达到任一上限后丢弃新消息，下次处理时
+报告丢弃数量。结构化消息仍有单条 8 MiB 的限制。每个处理帧最多投递 64 条和
+1 MiB。队首单条消息大于 1 MiB 时，单独占用一帧。节点暂停或离树期间也受这些
+上限约束。需要保证投递时，建议发送方等待应用层确认后再发送下一批。
+
+Inspector 的文本和结构化预览最多保留 4,096 个 UTF-8 字节，二进制预览最多
+保留 32 字节，同时保留原始字节数。连续的加载进度或状态消息只保留最新值。
+控制台消息、弹窗信号等通知各自保留最近 256 条，溢出时报告数量。待决请求和
+完成回调使用独立队列。
 
 ## `ipc_message(message: String)`
 

@@ -134,8 +134,7 @@ struct Runner {
     action_started: bool,
     second_grant_at: Option<Instant>,
     retry_started: bool,
-    ipc_sent: bool,
-    ipc_received: BTreeMap<String, usize>,
+    ipc: scenarios::IpcState,
     eval_sent: bool,
     load_finished: usize,
     stale_signals: usize,
@@ -181,8 +180,7 @@ impl Runner {
             action_started: false,
             second_grant_at: None,
             retry_started: false,
-            ipc_sent: false,
-            ipc_received: BTreeMap::new(),
+            ipc: scenarios::IpcState::default(),
             eval_sent: false,
             load_finished: 0,
             stale_signals: 0,
@@ -344,6 +342,10 @@ impl Runner {
         }
         browser.set("enable_accelerated_osr", &false.to_variant());
         browser.set("permission_policy", &2_i64.to_variant());
+        if self.case == "js_ipc" {
+            browser.set("popup_policy", &2_i64.to_variant());
+            self.connect("popup_requested")?;
+        }
         if matches!(self.case.as_str(), "display_events" | "browser_hidden") {
             self.setup_display_signals()?;
             if self.case == "browser_hidden" {
@@ -433,7 +435,7 @@ impl Runner {
                 self.attach_input_regression_node(&node)?;
             } else if self.case.starts_with("dialog_")
                 || self.case.starts_with("keyboard_")
-                || self.case == "iframe_scroll"
+                || matches!(self.case.as_str(), "iframe_scroll" | "js_ipc")
             {
                 self.attach_dialog_node(&node)?;
             } else if matches!(self.case.as_str(), "display_events" | "browser_hidden") {
@@ -624,6 +626,7 @@ impl Runner {
                 self.load_finished += 1;
             }
             "load_error" => self.fail(format!("Browser load failed: {:?}", event.args)),
+            "popup_requested" => self.popup_requested(&event.args),
             "ipc_message" | "ipc_binary_message" | "ipc_data_message" => {
                 self.ipc_event(event.name, &event.args)
             }
@@ -742,7 +745,8 @@ impl Runner {
                 "checks": self.checks, "failures": self.failures, "requests": requests,
                 "finished": self.finished, "unhandled_finished": self.unhandled_finished,
                 "events": self.web_events, "request_to_finish_ms": elapsed,
-                "generation": self.generation, "ipc_received": self.ipc_received,
+                "generation": self.generation, "ipc_received": self.ipc.received,
+                "ipc_order": self.ipc.order, "popup_received": self.ipc.popup_received,
                 "load_finished": self.load_finished, "stale_signals": self.stale_signals,
                 "process_frames": self.process_frames, "draw_frames": self.draw_frames,
                 "dialog_requests": self.dialogs.requests,
