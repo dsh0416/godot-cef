@@ -73,7 +73,7 @@ impl CefTexture2D {
             .runtime
             .try_create_browser(backend::BackendCreateParams {
                 max_fps: backend::get_max_fps(),
-                download_signals: false,
+                node_events: false,
                 logical_size,
                 dpi,
                 url: self.url.to_string(),
@@ -147,49 +147,20 @@ impl CefTexture2D {
     }
 
     pub(super) fn drain_event_queues(&mut self) {
-        let events = self.runtime.drain_event_queues("CefTexture2D");
-        crate::display_events::emit_events(&events.display_events, |name, args| {
-            self.base_mut().emit_signal(name, args);
-        });
-        let dialogs = self.dialog_controller();
-        crate::dialog_info::emit_events(dialogs.as_ref(), &events, |name, args| {
-            if name != "dialog_request_finished"
-                && self.base().get_signal_connection_list(name).is_empty()
+        let Some(batch) = self.runtime.drain_event_queues("CefTexture2D") else {
+            return;
+        };
+        batch.emit_common(|name, args| {
+            if matches!(
+                name,
+                "permission_requested" | "js_dialog_requested" | "file_dialog_requested"
+            ) && self.base().get_signal_connection_list(name).is_empty()
             {
                 return false;
             }
             self.base_mut().emit_signal(name, args);
             true
         });
-        for (request_id, result) in events.permission_request_finished {
-            self.base_mut().emit_signal(
-                "permission_request_finished",
-                &[request_id.to_variant(), GString::from(&result).to_variant()],
-            );
-        }
-        for event in events.permission_requests {
-            if !self.is_permission_pending(event.request_id) {
-                continue;
-            }
-            if self
-                .base()
-                .get_signal_connection_list("permission_requested")
-                .is_empty()
-            {
-                if let Some(state) = self.runtime.app().state.as_ref() {
-                    state.permissions.dismiss_request(event.request_id);
-                }
-                continue;
-            }
-            self.base_mut().emit_signal(
-                "permission_requested",
-                &[
-                    GString::from(&event.permission_type).to_variant(),
-                    GString::from(&event.url).to_variant(),
-                    event.request_id.to_variant(),
-                ],
-            );
-        }
     }
 
     pub(super) fn tick(&mut self) {

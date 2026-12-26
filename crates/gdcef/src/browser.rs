@@ -237,9 +237,14 @@ pub struct DebugIpcEvent {
 }
 
 impl DebugIpcEvent {
-    pub fn text(direction: DebugIpcDirection, message: String) -> Self {
+    pub fn text(direction: DebugIpcDirection, message: &str) -> Self {
         let body_size_bytes = saturating_usize_to_i64(message.len());
-        Self::new(direction, DebugIpcLane::Text, message, body_size_bytes)
+        Self::new(
+            direction,
+            DebugIpcLane::Text,
+            preview(message),
+            body_size_bytes,
+        )
     }
 
     pub fn binary(direction: DebugIpcDirection, bytes: &[u8]) -> Self {
@@ -253,22 +258,13 @@ impl DebugIpcEvent {
         data: &Variant,
         body_size_bytes: usize,
     ) -> Self {
-        let body = data.stringify().to_string();
+        let body = preview(&data.stringify().to_string());
         Self::new(
             direction,
             DebugIpcLane::Data,
             body,
             saturating_usize_to_i64(body_size_bytes),
         )
-    }
-
-    pub fn data_from_cbor(direction: DebugIpcDirection, bytes: &[u8]) -> Self {
-        let body = match crate::ipc_data::decode_cbor_bytes_to_variant(bytes) {
-            Ok(data) => data.stringify().to_string(),
-            Err(err) => format!("<invalid cbor: {}>", err),
-        };
-        let body_size_bytes = saturating_usize_to_i64(bytes.len());
-        Self::new(direction, DebugIpcLane::Data, body, body_size_bytes)
     }
 
     fn new(
@@ -287,7 +283,16 @@ impl DebugIpcEvent {
     }
 }
 
-fn unix_timestamp_ms() -> i64 {
+fn preview(text: &str) -> String {
+    const LIMIT: usize = 4096;
+    if text.len() <= LIMIT {
+        return text.to_owned();
+    }
+    let end = text.floor_char_boundary(LIMIT - '…'.len_utf8());
+    format!("{}…", &text[..end])
+}
+
+pub(crate) fn unix_timestamp_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -324,6 +329,15 @@ fn binary_preview(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod ipc_debug_tests {
     use super::*;
+
+    #[test]
+    fn inspector_truncates_on_a_character_boundary_and_preserves_size() {
+        let message = format!("{}😀", "a".repeat(4093));
+        let debug = DebugIpcEvent::text(DebugIpcDirection::ToGodot, &message);
+        assert!(debug.body.ends_with('…'));
+        assert!(debug.body.len() <= 4096);
+        assert_eq!(debug.body_size_bytes, 4097);
+    }
 
     #[test]
     fn binary_preview_empty_payload() {
@@ -377,13 +391,10 @@ pub struct ImeEnableEvent {
 /// compared to having separate `Arc<Mutex<...>>` for each queue.
 #[derive(Default)]
 pub struct EventQueues {
-    /// IPC messages from the browser (string).
-    pub messages: VecDeque<String>,
-    /// Binary IPC messages from the browser.
-    pub binary_messages: VecDeque<Vec<u8>>,
-    /// Typed IPC data messages from the browser encoded as CBOR bytes.
-    pub data_messages: VecDeque<Vec<u8>>,
-    /// Unified debug events for IPC traffic in both directions.
+    pub node_events: bool,
+    pub ipc: crate::ipc_queue::IpcQueue,
+    pub dropped_notifications: u64,
+    /// Outbound Inspector previews. Inbound previews are generated at dispatch.
     pub debug_ipc_events: VecDeque<DebugIpcEvent>,
 
     /// URL change notifications.
@@ -427,6 +438,50 @@ pub struct EventQueues {
 impl EventQueues {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Detach the current frame while keeping the unconsumed IPC tail in place.
+    pub fn take_frame(&mut self) -> Self {
+        let ipc = self.ipc.take_frame();
+        let remaining = Self {
+            node_events: self.node_events,
+            ipc: std::mem::take(&mut self.ipc),
+            ..Self::default()
+        };
+        let mut frame = std::mem::replace(self, remaining);
+        frame.ipc = ipc;
+        frame
+    }
+
+    /// Best-effort notifications keep recent history while an owner is paused.
+    /// Requests and completion events have separate callback ownership.
+    pub fn notify<T>(&mut self, select: impl FnOnce(&mut Self) -> &mut VecDeque<T>, event: T) {
+        const MAX_NOTIFICATIONS: usize = 256;
+        let queue = select(self);
+        let overflow = queue.len() >= MAX_NOTIFICATIONS;
+        if overflow {
+            queue.pop_front();
+        }
+        queue.push_back(event);
+        if overflow {
+            self.dropped_notifications = self.dropped_notifications.saturating_add(1);
+        }
+    }
+
+    pub fn display(&mut self, event: DisplayEvent) {
+        if matches!(
+            (&event, self.display_events.back()),
+            (
+                DisplayEvent::LoadingProgress(_),
+                Some(DisplayEvent::LoadingProgress(_))
+            ) | (
+                DisplayEvent::StatusMessage(_),
+                Some(DisplayEvent::StatusMessage(_))
+            )
+        ) {
+            self.display_events.pop_back();
+        }
+        self.notify(|q| &mut q.display_events, event);
     }
 }
 
@@ -693,6 +748,38 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_keeps_pending_ipc_and_separates_requests_from_notifications() {
+        use crate::ipc_queue::{IpcMessage, IpcPayload};
+        let mut queues = EventQueues {
+            node_events: true,
+            ..Default::default()
+        };
+        for i in 0..300 {
+            queues.notify(|q| &mut q.url_changes, i.to_string());
+            queues.display(DisplayEvent::LoadingProgress(i as f64));
+            queues.ipc.push(IpcMessage {
+                payload: IpcPayload::Text(i.to_string()),
+                timestamp_unix_ms: None,
+            });
+            queues.dialog_request_finished.push_back((i, String::new()));
+        }
+        let first = queues.take_frame();
+        assert!(queues.node_events);
+        assert_eq!(first.url_changes.len(), 256);
+        assert_eq!(first.dropped_notifications, 44);
+        assert_eq!(first.display_events.len(), 1);
+        assert_eq!(first.dialog_request_finished.len(), 300);
+        assert_eq!(first.ipc.into_parts().0.len(), 64);
+        let second = queues.take_frame();
+        assert_eq!(second.dropped_notifications, 0);
+        assert!(second.dialog_request_finished.is_empty());
+        assert_eq!(
+            second.ipc.into_parts().0.front().map(|m| &m.payload),
+            Some(&IpcPayload::Text("64".into()))
+        );
+    }
 
     #[test]
     fn app_runtime_state_reset_is_deterministic() {

@@ -2,7 +2,7 @@
 
 The `CefTexture` node emits various signals to notify your game about browser events and state changes.
 
-The display, permission, and file/JavaScript dialog signals below are also
+The display, popup, permission, and file/JavaScript dialog signals below are also
 available on `CefTexture2D`. See [Display Events and Visibility](./display-events.md),
 [Permissions](./permissions.md), and [Dialogs](./dialogs.md) for Godot UI examples.
 
@@ -20,6 +20,23 @@ Available on `CefTexture` and `CefTexture2D`:
 
 See [Display Events and Visibility](./display-events.md) for tooltip, progress,
 fullscreen, status label, and favicon URL examples.
+
+## Delivery and backpressure
+
+A `CefTexture` node delivers text, binary and structured IPC in arrival order.
+Each node queues up to 1,024 messages or 16 MiB of UTF-8 and binary payloads,
+whichever comes first. When full, it drops new arrivals and reports the count
+on the next drain. Structured messages still have an 8 MiB limit. Each process
+frame handles up to 64 messages and 1 MiB. A larger first message gets a frame
+to itself. A paused or detached node retains the same limits. Use application
+acknowledgments to pace a producer that needs guaranteed delivery.
+
+The Inspector keeps at most 4,096 UTF-8 bytes of each text or structured
+preview and 32 bytes of binary data. The original byte count stays available.
+Display progress and status messages with consecutive updates retain the latest
+value. Best-effort notifications such as console messages and popup signals
+keep the latest 256 per queue and report overflow. Pending decisions and
+completion callbacks use separate queues.
 
 ## `ipc_message(message: String)`
 

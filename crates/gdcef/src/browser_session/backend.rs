@@ -39,7 +39,7 @@ pub(crate) struct BackendCreateParams {
     pub popup_policy: i32,
     pub permission_policy: i32,
     pub dialog_policy: i32,
-    pub download_signals: bool,
+    pub node_events: bool,
     pub preload_script: String,
     pub preload_script_path: String,
     pub software_target_texture: Option<Gd<ImageTexture>>,
@@ -485,7 +485,7 @@ pub(crate) fn try_create_browser(
         crate::settings::is_audio_capture_enabled(),
         crate::settings::resolve_permission_policy(params.permission_policy),
         params.dialog_policy,
-        params.download_signals,
+        params.node_events,
     );
     let PreparedRenderer {
         mode: mut render_mode,

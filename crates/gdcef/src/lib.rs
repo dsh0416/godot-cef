@@ -19,6 +19,7 @@ mod error;
 mod godot_protocol;
 mod input;
 mod ipc_data;
+mod ipc_queue;
 #[cfg(any(target_os = "macos", test))]
 mod keyboard_handler;
 mod permission_query;

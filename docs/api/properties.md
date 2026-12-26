@@ -45,8 +45,8 @@ It also exposes `file_dialog_requested`, `js_dialog_requested`, and
 `dialog_request_finished`, with the same dialog answer methods.
 Both browser types expose tooltip, fullscreen, loading progress, status message,
 and favicon URL signals. See [Display Events and Visibility](./display-events.md).
-The resource does not expose the node's other browser event signals, such as
-`load_finished`, `title_changed`, `console_message`, or `popup_requested`.
+Both types emit `popup_requested` when `popup_policy` is `SignalOnly`.
+The node also provides `load_finished`, `title_changed` and `console_message`.
 For detailed load completion/error notifications, use a `CefTexture` node.
 The resource itself can be assigned to a `Sprite2D` or material texture slot.
 

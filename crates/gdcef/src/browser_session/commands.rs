@@ -12,6 +12,20 @@ use godot::classes::{
 };
 use godot::prelude::*;
 
+fn record_outbound(
+    state: &crate::browser::BrowserState,
+    make_preview: impl FnOnce() -> crate::browser::DebugIpcEvent,
+) {
+    if !should_enable_ipc_inspector() || !state.event_queues.lock().is_ok_and(|q| q.node_events) {
+        return;
+    }
+    // Variant formatting and Godot calls must stay outside the queue lock.
+    let preview = make_preview();
+    if let Ok(mut queues) = state.event_queues.lock() {
+        queues.notify(|q| &mut q.debug_ipc_events, preview);
+    }
+}
+
 impl BrowserSession {
     pub(crate) fn cancel_active_touches(&mut self) {
         if let Some(host) = self.app().host() {
@@ -191,16 +205,12 @@ impl BrowserSession {
             }
             frame.send_process_message(cef::ProcessId::RENDERER, Some(&mut process_message));
 
-            if let Ok(mut queues) = state.event_queues.lock()
-                && should_enable_ipc_inspector()
-            {
-                queues
-                    .debug_ipc_events
-                    .push_back(crate::browser::DebugIpcEvent::text(
-                        crate::browser::DebugIpcDirection::ToRenderer,
-                        message_string,
-                    ));
-            }
+            record_outbound(state, || {
+                crate::browser::DebugIpcEvent::text(
+                    crate::browser::DebugIpcDirection::ToRenderer,
+                    &message_string,
+                )
+            });
         }
     }
 
@@ -236,16 +246,12 @@ impl BrowserSession {
         };
         argument_list.set_binary(0, Some(&mut binary_value));
         frame.send_process_message(cef::ProcessId::RENDERER, Some(&mut process_message));
-        if let Ok(mut queues) = state.event_queues.lock()
-            && should_enable_ipc_inspector()
-        {
-            queues
-                .debug_ipc_events
-                .push_back(crate::browser::DebugIpcEvent::binary(
-                    crate::browser::DebugIpcDirection::ToRenderer,
-                    &bytes,
-                ));
-        }
+        record_outbound(state, || {
+            crate::browser::DebugIpcEvent::binary(
+                crate::browser::DebugIpcDirection::ToRenderer,
+                &bytes,
+            )
+        });
     }
 
     pub(crate) fn send_ipc_data(&mut self, data: Variant) {
@@ -293,17 +299,13 @@ impl BrowserSession {
         argument_list.set_binary(0, Some(&mut binary_value));
         frame.send_process_message(cef::ProcessId::RENDERER, Some(&mut process_message));
 
-        if let Ok(mut queues) = state.event_queues.lock()
-            && should_enable_ipc_inspector()
-        {
-            queues
-                .debug_ipc_events
-                .push_back(crate::browser::DebugIpcEvent::data_from_variant(
-                    crate::browser::DebugIpcDirection::ToRenderer,
-                    &data,
-                    bytes.len(),
-                ));
-        }
+        record_outbound(state, || {
+            crate::browser::DebugIpcEvent::data_from_variant(
+                crate::browser::DebugIpcDirection::ToRenderer,
+                &data,
+                bytes.len(),
+            )
+        });
     }
 
     pub(crate) fn find_text(&mut self, query: GString, forward: bool, match_case: bool) {

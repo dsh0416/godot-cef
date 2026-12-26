@@ -147,19 +147,66 @@ impl BrowserSession {
         backend::cleanup_runtime(&mut self.app, popup_texture_2d_rd);
     }
 
-    pub(crate) fn drain_event_queues(&self, log_prefix: &str) -> crate::browser::EventQueues {
-        let Some(event_queues) = self.app.state.as_ref().map(|state| &state.event_queues) else {
-            return Default::default();
+    pub(crate) fn drain_event_queues(&self, log_prefix: &str) -> Option<SignalBatch> {
+        let state = self.app.state.as_ref()?;
+        let Ok(mut queues) = state.event_queues.lock() else {
+            godot::global::godot_warn!("[{}] Failed to lock browser event queues", log_prefix);
+            return None;
         };
-
-        let Ok(mut queues) = event_queues.lock() else {
+        let events = queues.take_frame();
+        drop(queues);
+        if events.dropped_notifications != 0 {
             godot::global::godot_warn!(
-                "[{}] Failed to lock event queues while draining events",
-                log_prefix
+                "[{}] Discarded {} old browser notifications during backlog",
+                log_prefix,
+                events.dropped_notifications
             );
-            return Default::default();
-        };
+        }
+        Some(SignalBatch {
+            events,
+            dialogs: state.dialogs.clone(),
+            permissions: state.permissions.clone(),
+        })
+    }
+}
 
-        std::mem::take(&mut *queues)
+/// Own the detached frame so signal callbacks never borrow the session or lock
+/// its event queues. A callback can resolve or invalidate a later request.
+pub(crate) struct SignalBatch {
+    pub events: crate::browser::EventQueues,
+    dialogs: crate::dialogs::DialogController,
+    permissions: crate::permissions::PermissionController,
+}
+
+impl SignalBatch {
+    pub(crate) fn emit_common(&self, mut emit: impl FnMut(&str, &[Variant]) -> bool) {
+        let events = &self.events;
+        crate::display_events::emit_events(&events.display_events, |name, args| {
+            emit(name, args);
+        });
+        crate::dialog_info::emit_events(Some(&self.dialogs), events, &mut emit);
+        crate::display_events::emit_popups(&events.popup_requests, |args| {
+            emit("popup_requested", args);
+        });
+        for (request_id, result) in &events.permission_request_finished {
+            emit(
+                "permission_request_finished",
+                &[request_id.to_variant(), GString::from(result).to_variant()],
+            );
+        }
+        for event in &events.permission_requests {
+            if self.permissions.is_pending(event.request_id)
+                && !emit(
+                    "permission_requested",
+                    &[
+                        GString::from(&event.permission_type).to_variant(),
+                        GString::from(&event.url).to_variant(),
+                        event.request_id.to_variant(),
+                    ],
+                )
+            {
+                self.permissions.dismiss_request(event.request_id);
+            }
+        }
     }
 }
