@@ -1,4 +1,3 @@
-pub(crate) mod backend;
 mod browser_lifecycle;
 mod cookie_ops;
 mod dialogs;
@@ -20,8 +19,8 @@ use godot::classes::{
 use godot::prelude::*;
 
 use crate::browser::RenderMode;
-use crate::cef_texture2d::CefTexture2D;
-use crate::{cef_init, input};
+use crate::browser_session::{BrowserSession, backend};
+use crate::input;
 
 #[derive(GodotClass)]
 #[class(base=TextureRect)]
@@ -90,14 +89,9 @@ pub struct CefTexture {
     /// automatically updated from the browser's caret position.
     ime_position: Vector2i,
 
-    // Internal CefTexture2D helper for shared settings behavior.
-    texture2d_helper: Gd<CefTexture2D>,
-    // Change detection state
-    last_size: Vector2,
-    last_dpi: f32,
+    runtime: BrowserSession,
     // UI-only change detection state
     last_cursor: cef_app::CursorType,
-    last_max_fps: i32,
     browser_create_deferred_pending: bool,
     frame_hook: Option<Callable>,
 
@@ -122,11 +116,6 @@ pub struct CefTexture {
 #[godot_api]
 impl ITextureRect for CefTexture {
     fn init(base: Base<TextureRect>) -> Self {
-        let mut texture2d_helper = CefTexture2D::new_gd();
-        // Runtime App state lives inside texture2d_helper; CefTexture owns its lifecycle and ticking,
-        // so ensure any existing runtime in the helper is shut down before this instance takes over.
-        texture2d_helper.bind_mut().shutdown();
-
         Self {
             base,
             url: "https://google.com".into(),
@@ -140,11 +129,8 @@ impl ITextureRect for CefTexture {
             preload_script: GString::new(),
             preload_script_path: GString::new(),
             ime_position: Vector2i::new(0, 0),
-            texture2d_helper,
-            last_size: Vector2::ZERO,
-            last_dpi: 1.0,
+            runtime: BrowserSession::new(true),
             last_cursor: cef_app::CursorType::Arrow,
-            last_max_fps: 0,
             browser_create_deferred_pending: false,
             frame_hook: None,
             ime_active: false,
@@ -345,13 +331,11 @@ impl CefTexture {
     }
 
     fn with_app<R>(&self, f: impl FnOnce(&crate::browser::App) -> R) -> R {
-        let helper = self.texture2d_helper.bind();
-        f(helper.runtime_app())
+        f(self.runtime.app())
     }
 
     fn with_app_mut<R>(&mut self, f: impl FnOnce(&mut crate::browser::App) -> R) -> R {
-        let mut helper = self.texture2d_helper.bind_mut();
-        f(helper.runtime_app_mut())
+        f(self.runtime.app_mut())
     }
 
     fn make_browser_material() -> Gd<godot::classes::Material> {
@@ -478,11 +462,10 @@ impl CefTexture {
     #[func]
     fn on_ready(&mut self) {
         use godot::classes::control::FocusMode;
-        if let Err(e) = cef_init::cef_retain() {
-            godot::global::godot_error!("[CefTexture] {}", e);
+        // request_ready() may deliver READY again after reattachment.
+        if self.ime_proxy.is_some() {
             return;
         }
-        self.with_app_mut(|app| app.mark_cef_retained());
 
         self.base_mut().set_expand_mode(ExpandMode::IGNORE_SIZE);
         self.base_mut().set_material(&Self::make_browser_material());
@@ -587,7 +570,10 @@ impl CefTexture {
     #[func]
     fn _deferred_create_browser(&mut self) {
         self.browser_create_deferred_pending = false;
-        if self.with_app(|app| app.state.is_none()) {
+        if self.base().is_inside_tree()
+            && !self.base().is_queued_for_deletion()
+            && self.runtime.app().can_create_browser()
+        {
             self.create_browser();
         }
         self.base_mut().set_process(true);
@@ -598,13 +584,13 @@ impl CefTexture {
     /// Executes JavaScript code in the browser's main frame.
     /// This is a fire-and-forget operation.
     pub fn eval(&mut self, code: GString) {
-        self.texture2d_helper.bind_mut().eval(code);
+        self.runtime.eval(code);
     }
 
     #[func]
     fn set_url_property(&mut self, url: GString) {
         self.url = url.clone();
-        self.texture2d_helper.bind_mut().set_url_property(url);
+        self.runtime.set_url(url);
     }
 
     #[func]
@@ -615,9 +601,6 @@ impl CefTexture {
     #[func]
     fn set_enable_accelerated_osr(&mut self, enabled: bool) {
         self.enable_accelerated_osr = enabled;
-        self.texture2d_helper
-            .bind_mut()
-            .set_enable_accelerated_osr(enabled);
     }
 
     #[func]
@@ -628,7 +611,6 @@ impl CefTexture {
     #[func]
     fn set_background_color(&mut self, color: Color) {
         self.background_color = color;
-        self.texture2d_helper.bind_mut().set_background_color(color);
     }
 
     #[func]
@@ -638,8 +620,10 @@ impl CefTexture {
 
     #[func]
     fn set_preload_script(&mut self, script: GString) {
-        self.preload_script = script.clone();
-        self.texture2d_helper.bind_mut().set_preload_script(script);
+        if self.preload_script != script {
+            self.preload_script = script;
+            self.runtime.app_mut().reset_creation_retry();
+        }
     }
 
     #[func]
@@ -649,100 +633,98 @@ impl CefTexture {
 
     #[func]
     fn set_preload_script_path(&mut self, path: GString) {
-        self.preload_script_path = path.clone();
-        self.texture2d_helper
-            .bind_mut()
-            .set_preload_script_path(path);
+        if self.preload_script_path != path {
+            self.preload_script_path = path;
+            self.runtime.app_mut().reset_creation_retry();
+        }
     }
 
     #[func]
     /// Navigates back in the browser history.
     pub fn go_back(&mut self) {
-        self.texture2d_helper.bind_mut().go_back();
+        self.runtime.go_back();
     }
 
     #[func]
     /// Navigates forward in the browser history.
     pub fn go_forward(&mut self) {
-        self.texture2d_helper.bind_mut().go_forward();
+        self.runtime.go_forward();
     }
 
     #[func]
     pub fn can_go_back(&self) -> bool {
-        self.texture2d_helper.bind().can_go_back()
+        self.runtime.can_go_back()
     }
 
     #[func]
     pub fn can_go_forward(&self) -> bool {
-        self.texture2d_helper.bind().can_go_forward()
+        self.runtime.can_go_forward()
     }
 
     #[func]
     /// Reloads the current page.
     pub fn reload(&mut self) {
-        self.texture2d_helper.bind_mut().reload();
+        self.runtime.reload();
     }
 
     #[func]
     /// Reloads the current page, ignoring cached content.
     pub fn reload_ignore_cache(&mut self) {
-        self.texture2d_helper.bind_mut().reload_ignore_cache();
+        self.runtime.reload_ignore_cache();
     }
 
     #[func]
     /// Stops the current page load.
     pub fn stop_loading(&mut self) {
-        self.texture2d_helper.bind_mut().stop_loading();
+        self.runtime.stop_loading();
     }
 
     #[func]
     /// Starts a new find-in-page search.
     pub fn find_text(&mut self, query: GString, forward: bool, match_case: bool) {
-        self.texture2d_helper
-            .bind_mut()
-            .find_text(query, forward, match_case);
+        self.runtime.find_text(query, forward, match_case);
     }
 
     #[func]
     /// Jumps to the next result for the last find query.
     pub fn find_next(&mut self) {
-        self.texture2d_helper.bind_mut().find_next();
+        self.runtime.find_next();
     }
 
     #[func]
     /// Jumps to the previous result for the last find query.
     pub fn find_previous(&mut self) {
-        self.texture2d_helper.bind_mut().find_previous();
+        self.runtime.find_previous();
     }
 
     #[func]
     /// Stops active find-in-page highlighting and clears selection.
     pub fn stop_finding(&mut self) {
-        self.texture2d_helper.bind_mut().stop_finding();
+        self.runtime.stop_finding();
     }
 
     #[func]
     /// Returns true if the browser is currently loading a page.
     pub fn is_loading(&self) -> bool {
-        self.texture2d_helper.bind().is_loading()
+        self.runtime.is_loading()
     }
 
     #[func]
     fn get_url_property(&self) -> GString {
-        self.texture2d_helper.bind().get_url_property()
+        self.runtime.get_live_url_or(&self.url)
     }
 
     #[func]
     /// Sets the zoom level. 0.0 is 100%.
     /// Positive values zoom in, negative values zoom out.
     pub fn set_zoom_level(&mut self, level: f64) {
-        self.texture2d_helper.bind_mut().set_zoom_level(level);
+        self.runtime.set_zoom_level(level);
     }
 
     #[func]
     /// Returns the current zoom level.
     pub fn get_zoom_level(&self) -> f64 {
-        self.texture2d_helper.bind().get_zoom_level()
+        self.runtime.get_zoom_level()
     }
 
     #[func]
@@ -758,7 +740,7 @@ impl CefTexture {
     /// Use this when you want structured IPC into the page, and `eval` when
     /// you truly need arbitrary JavaScript execution.
     pub fn send_ipc_message(&mut self, message: GString) {
-        self.texture2d_helper.bind_mut().send_ipc_message(message);
+        self.runtime.send_ipc_message(message);
     }
 
     #[func]
@@ -770,9 +752,7 @@ impl CefTexture {
     /// Uses native CEF process messaging with BinaryValue for zero-copy
     /// binary transfer without encoding overhead.
     pub fn send_ipc_binary_message(&mut self, data: PackedByteArray) {
-        self.texture2d_helper
-            .bind_mut()
-            .send_ipc_binary_message(data);
+        self.runtime.send_ipc_binary_message(data);
     }
 
     #[func]
@@ -782,26 +762,26 @@ impl CefTexture {
     /// packed byte arrays. Unsupported Godot-specific types are tagged as
     /// metadata maps to keep transport failure-safe.
     pub fn send_ipc_data(&mut self, data: Variant) {
-        self.texture2d_helper.bind_mut().send_ipc_data(data);
+        self.runtime.send_ipc_data(data);
     }
 
     #[func]
     /// Mutes or unmutes audio from this browser instance.
     pub fn set_audio_muted(&mut self, muted: bool) {
-        self.texture2d_helper.bind_mut().set_audio_muted(muted);
+        self.runtime.set_audio_muted(muted);
     }
 
     #[func]
     /// Returns true if audio is currently muted.
     pub fn is_audio_muted(&self) -> bool {
-        self.texture2d_helper.bind().is_audio_muted()
+        self.runtime.is_audio_muted()
     }
 
     /// Creates an AudioStreamGenerator configured for this browser's audio.
     /// Only works when `godot_cef/audio/enable_audio_capture` is enabled.
     #[func]
     pub fn create_audio_stream(&self) -> Gd<godot::classes::AudioStreamGenerator> {
-        self.texture2d_helper.bind().create_audio_stream()
+        self.runtime.create_audio_stream()
     }
 
     /// Pushes buffered audio data to the given playback. Call every frame.
@@ -811,27 +791,25 @@ impl CefTexture {
         &mut self,
         playback: Gd<godot::classes::AudioStreamGeneratorPlayback>,
     ) -> i32 {
-        self.texture2d_helper
-            .bind()
-            .push_audio_to_playback(playback)
+        self.runtime.push_audio_to_playback(playback)
     }
 
     /// Returns true if there is audio data available in the buffer.
     #[func]
     pub fn has_audio_data(&self) -> bool {
-        self.texture2d_helper.bind().has_audio_data()
+        self.runtime.has_audio_data()
     }
 
     /// Returns the number of audio packets currently buffered.
     #[func]
     pub fn get_audio_buffer_size(&self) -> i32 {
-        self.texture2d_helper.bind().get_audio_buffer_size()
+        self.runtime.get_audio_buffer_size()
     }
 
     /// Returns true if audio capture mode is enabled in project settings.
     #[func]
     pub fn is_audio_capture_enabled(&self) -> bool {
-        self.texture2d_helper.bind().is_audio_capture_enabled()
+        self.runtime.is_audio_capture_enabled()
     }
 
     #[func]
@@ -956,7 +934,7 @@ impl CefTexture {
     #[func]
     fn set_popup_policy(&mut self, policy: i32) {
         self.popup_policy = policy;
-        self.texture2d_helper.bind_mut().set_popup_policy(policy);
+        self.runtime.apply_popup_policy(policy);
     }
 
     #[func]
@@ -1004,9 +982,7 @@ impl CefTexture {
     #[func]
     pub fn set_permission_policy(&mut self, policy: i32) {
         self.permission_policy = policy.clamp(-1, 2);
-        self.texture2d_helper
-            .bind_mut()
-            .set_permission_policy(self.permission_policy);
+        self.runtime.apply_permission_policy(self.permission_policy);
     }
 
     /// Retrieves all cookies. Results are emitted via `cookies_received` signal.

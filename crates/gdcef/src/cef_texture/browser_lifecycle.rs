@@ -1,7 +1,6 @@
 use super::CefTexture;
 use crate::browser::LifecycleState;
-use crate::cef_texture::backend;
-use crate::error::CefError;
+use crate::browser_session::backend;
 use godot::prelude::*;
 
 impl CefTexture {
@@ -12,10 +11,7 @@ impl CefTexture {
             );
         }
         let lifecycle_state = self.with_app(|app| app.lifecycle_state());
-        if !matches!(
-            lifecycle_state,
-            LifecycleState::Closed | LifecycleState::Retained
-        ) {
+        if !matches!(lifecycle_state, LifecycleState::Closed) {
             godot::global::godot_warn!(
                 "[CefTexture] Cleanup invariant violation: unexpected lifecycle state {:?}",
                 lifecycle_state
@@ -25,9 +21,9 @@ impl CefTexture {
 
     pub(super) fn cleanup_instance(&mut self) {
         self.base_mut().set_visible(false);
-        let mut popup_texture_2d_rd = self.popup_texture_2d_rd.take();
-        self.with_app_mut(|app| backend::cleanup_runtime(app, popup_texture_2d_rd.as_mut()));
-        self.popup_texture_2d_rd = popup_texture_2d_rd;
+        self.runtime.shutdown();
+        self.runtime
+            .cleanup_runtime(self.popup_texture_2d_rd.as_mut());
 
         self.ime_active = false;
         self.ime_proxy = None;
@@ -49,20 +45,7 @@ impl CefTexture {
     }
 
     pub(super) fn create_browser(&mut self) {
-        if let Err(e) = self.try_create_browser() {
-            godot::global::godot_error!("[CefTexture] {}", e);
-        }
-    }
-
-    pub(super) fn try_create_browser(&mut self) -> Result<(), CefError> {
         self.reconcile_browser_visibility();
-        if self.with_app(|app| app.state.is_some()) {
-            return Ok(());
-        }
-        if !self.with_app_mut(|app| app.begin_browser_create()) {
-            return Ok(());
-        }
-
         let logical_size = self.base().get_size();
         let dpi = self.get_pixel_scale_factor();
         let max_fps = self.get_max_fps();
@@ -82,20 +65,14 @@ impl CefTexture {
             software_target_texture: None,
             log_prefix: "CefTexture",
         };
-        if let Err(err) = self.with_app_mut(|app| backend::try_create_browser(app, &params)) {
-            self.with_app_mut(|app| app.creation_failed(&err));
-            return Err(err);
+        if !self.runtime.try_create_browser(params) {
+            return;
         }
-        self.with_app_mut(|app| app.mark_browser_running());
         self.focus_state.invalidate_host_focus();
         if let Some(texture) =
             self.with_app(|app| app.state.as_ref().map(|s| s.render_mode.texture_2d()))
         {
             self.base_mut().set_texture(&texture);
         }
-
-        self.last_size = logical_size;
-        self.last_dpi = dpi;
-        Ok(())
     }
 }

@@ -1,4 +1,5 @@
-use cef::{ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue, ImplProcessMessage};
+use crate::browser::RenderMode;
+use crate::browser_session::{BrowserSession, backend};
 use godot::classes::image::Format as ImageFormat;
 use godot::classes::notify::ObjectNotification;
 use godot::classes::{
@@ -7,53 +8,17 @@ use godot::classes::{
     InputEventScreenTouch, RenderingServer, SceneTree, Texture2D,
 };
 use godot::prelude::*;
-use std::collections::HashMap;
-
-use crate::browser::{App, RenderMode};
-use crate::cef_init;
-use crate::cef_texture::backend;
-use crate::input;
-use cef_app::ipc_contract::{
-    ROUTE_IPC_BINARY_GODOT_TO_RENDERER, ROUTE_IPC_DATA_GODOT_TO_RENDERER,
-    ROUTE_IPC_GODOT_TO_RENDERER,
-};
 
 mod lifecycle;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod popup_compositor;
 mod rendering;
-mod runtime;
-
-pub(crate) struct CefTextureRuntime {
-    app: App,
-    last_size: Vector2,
-    last_dpi: f32,
-    last_max_fps: i32,
-    runtime_enabled: bool,
-}
-
-pub(crate) struct RuntimeCreateConfig {
-    logical_size: Vector2,
-    dpi: f32,
-    url: GString,
-    enable_accelerated_osr: bool,
-    background_color: Color,
-    popup_policy: i32,
-    permission_policy: i32,
-    dialog_policy: i32,
-    preload_script: GString,
-    preload_script_path: GString,
-    software_target_texture: Option<Gd<ImageTexture>>,
-    log_prefix: &'static str,
-}
-
-// Runtime implementation moved to `runtime.rs`.
 
 #[derive(GodotClass)]
 #[class(base=Texture2D, tool)]
 pub struct CefTexture2D {
     base: Base<Texture2D>,
-    runtime: CefTextureRuntime,
+    runtime: BrowserSession,
     fallback_texture: Gd<ImageTexture>,
     texture_proxy: Rid,
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -108,10 +73,6 @@ pub struct CefTexture2D {
     #[var(get = get_texture_size_property, set = set_texture_size_property)]
     texture_size: Vector2i,
 
-    last_find_query: GString,
-    last_find_match_case: bool,
-    touch_id_map: HashMap<i32, i32>,
-    next_touch_id: i32,
     process_hook: Option<(InstanceId, Callable)>,
     frame_hook: Option<Callable>,
 }
@@ -138,8 +99,7 @@ impl ITexture2D for CefTexture2D {
         Self {
             base,
             // Game and headless runs start enabled; editor tool instances do not.
-            // `shutdown()` flips this off for CefTexture's borrowed helper.
-            runtime: CefTextureRuntime::new(!editor_hint),
+            runtime: BrowserSession::new(!editor_hint),
             fallback_texture,
             texture_proxy,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -156,10 +116,6 @@ impl ITexture2D for CefTexture2D {
             preload_script: GString::new(),
             preload_script_path: GString::new(),
             texture_size,
-            last_find_query: GString::new(),
-            last_find_match_case: false,
-            touch_id_map: HashMap::new(),
-            next_touch_id: 0,
             process_hook: None,
             frame_hook: None,
         }

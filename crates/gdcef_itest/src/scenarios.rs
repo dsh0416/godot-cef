@@ -127,6 +127,43 @@ impl Runner {
         self.stop();
     }
 
+    fn reattach_lifecycle_node(&mut self) -> Result<(), &'static str> {
+        let mut node = self
+            .browser
+            .clone()
+            .and_then(|browser| browser.try_cast::<Node>().ok())
+            .ok_or("Expected a live CefTexture node for reattachment")?;
+        let mut parent = node
+            .get_parent()
+            .ok_or("Loaded CefTexture must have a parent")?;
+        let ime_proxies = |node: &Gd<Node>| {
+            node.get_children()
+                .iter_shared()
+                .filter(|child| child.is_class("LineEdit"))
+                .map(|child| child.instance_id())
+                .collect::<Vec<_>>()
+        };
+        let original = ime_proxies(&node);
+        self.check(
+            original.len() == 1,
+            "CefTexture must start with one IME proxy",
+        );
+
+        node.request_ready();
+        parent.remove_child(&node);
+        self.check(!node.is_inside_tree(), "CefTexture must leave the tree");
+        parent.add_child(&node);
+        self.check(
+            node.is_inside_tree() && node.is_node_ready(),
+            "CefTexture must become ready again after reattachment",
+        );
+        self.check(
+            ime_proxies(&node) == original,
+            "Repeated READY must preserve the original IME proxy without adding another",
+        );
+        Ok(())
+    }
+
     pub(super) fn tick_lifecycle(&mut self) {
         if let Some(shutdown_at) = self.shutdown_at {
             if shutdown_at.elapsed() < Duration::from_millis(500) {
@@ -207,6 +244,13 @@ impl Runner {
                         .is_some_and(|browser| browser.instance_id() != id),
                     "Recreation must create a new Godot object",
                 );
+            }
+            // Exercise resize, eval and the single-page checks below after a second READY.
+            if self.class == "CefTexture"
+                && let Err(error) = self.reattach_lifecycle_node()
+            {
+                self.fail(error);
+                return;
             }
             if let Some(browser) = &mut self.browser {
                 if self.class == "CefTexture2D" {

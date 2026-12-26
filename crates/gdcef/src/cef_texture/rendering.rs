@@ -14,23 +14,13 @@ impl CefTexture {
     }
 
     pub(super) fn handle_max_fps_change(&mut self) {
-        let max_fps = self.get_max_fps();
-        let mut last_max_fps = self.last_max_fps;
-        self.with_app(|app| backend::handle_max_fps_change(app, &mut last_max_fps, max_fps));
-        self.last_max_fps = last_max_fps;
+        self.runtime.handle_max_fps_change();
     }
 
     pub(super) fn handle_size_change(&mut self) -> bool {
         let logical_size = self.base().get_size();
         let dpi = self.get_pixel_scale_factor();
-        let mut last_size = self.last_size;
-        let mut last_dpi = self.last_dpi;
-        let changed = self.with_app(|app| {
-            backend::handle_size_change(app, &mut last_size, &mut last_dpi, logical_size, dpi)
-        });
-        self.last_size = last_size;
-        self.last_dpi = last_dpi;
-        changed
+        self.runtime.handle_size_change(logical_size, dpi)
     }
 
     pub(super) fn update_texture(&mut self) {
@@ -45,12 +35,7 @@ impl CefTexture {
             None
         };
 
-        let replacement = self.with_app_mut(|app| {
-            let Some(state) = &mut app.state else {
-                return None;
-            };
-            backend::update_primary_texture(state, "CefTexture")
-        });
+        let replacement = self.runtime.update_primary_texture("CefTexture");
 
         if let Some(tex) = replacement {
             self.base_mut().set_texture(&tex);

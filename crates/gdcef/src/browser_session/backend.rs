@@ -16,8 +16,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::accelerated_osr;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::accelerated_osr::{
-    self, AcceleratedInitializationError, AcceleratedRenderState, PlatformAcceleratedRenderHandler,
+    AcceleratedInitializationError, AcceleratedRenderState, PlatformAcceleratedRenderHandler,
 };
 use crate::browser::{App, BrowserState, PopupPolicyFlag, PopupStateQueue, RenderMode};
 use crate::error::CefError;
@@ -44,17 +46,14 @@ pub(crate) struct BackendCreateParams {
     pub log_prefix: &'static str,
 }
 
-/// Bundles the pixel-level parameters shared by browser creation paths.
-struct BrowserCreateParams {
-    dpi: f32,
-    pixel_width: i32,
-    pixel_height: i32,
-    url: String,
-    preload_script: Option<String>,
-    popup_policy: PopupPolicyFlag,
-    permission_policy: i32,
-    dialog_policy: i32,
-    download_signals: bool,
+/// The handler and its Godot-side bindings must always describe the same renderer.
+struct PreparedRenderer {
+    mode: RenderMode,
+    handler: cef::RenderHandler,
+    render_size: Arc<Mutex<PhysicalSize<f32>>>,
+    device_scale_factor: Arc<Mutex<f32>>,
+    cursor_type: Arc<Mutex<cef_app::CursorType>>,
+    popup_state: PopupStateQueue,
 }
 
 fn color_to_cef_color(color: Color) -> u32 {
@@ -474,12 +473,32 @@ pub(crate) fn try_create_browser(
 
     let pixel_width = (params.logical_size.x * params.dpi) as i32;
     let pixel_height = (params.logical_size.y * params.dpi) as i32;
-    let use_accelerated =
-        should_use_accelerated_osr(params.enable_accelerated_osr, params.log_prefix);
 
+    // Resolve every fallible, renderer-independent input before allocating GPU resources.
+    let preload_script =
+        resolve_preload_script(&params.preload_script, &params.preload_script_path)?;
+    let mut context = shared_request_context(params.log_prefix)?;
+    let mut extra_info = build_browser_extra_info(preload_script.as_deref())?;
     let popup_policy: PopupPolicyFlag = Arc::new(AtomicI32::new(params.popup_policy));
-    let permission_policy = crate::settings::resolve_permission_policy(params.permission_policy);
+    let queues = webrender::ClientQueues::new(
+        AudioServer::singleton().get_mix_rate(),
+        crate::settings::is_audio_capture_enabled(),
+        crate::settings::resolve_permission_policy(params.permission_policy),
+        params.dialog_policy,
+        params.download_signals,
+    );
+    let PreparedRenderer {
+        mode: mut render_mode,
+        handler,
+        render_size,
+        device_scale_factor,
+        cursor_type,
+        popup_state,
+    } = prepare_renderer(params, pixel_width, pixel_height, &queues)?;
 
+    // Importer setup may have fallen back to software. Configure CEF from the
+    // actual renderer, even when acceleration was requested.
+    let shared_texture = !matches!(render_mode, RenderMode::Software { .. });
     let window_info = WindowInfo {
         bounds: cef::Rect {
             x: 0,
@@ -488,52 +507,57 @@ pub(crate) fn try_create_browser(
             height: pixel_height,
         },
         windowless_rendering_enabled: true as _,
-        shared_texture_enabled: use_accelerated as _,
+        shared_texture_enabled: shared_texture as _,
         external_begin_frame_enabled: true as _,
         ..Default::default()
     };
-
     let browser_settings = BrowserSettings {
         windowless_frame_rate: params.max_fps,
         background_color: color_to_cef_color(params.background_color),
         ..Default::default()
     };
-
-    let preload_script =
-        resolve_preload_script(&params.preload_script, &params.preload_script_path)?;
-    let mut context = Some(shared_request_context(params.log_prefix)?);
-    let create_params = BrowserCreateParams {
-        dpi: params.dpi,
-        pixel_width,
-        pixel_height,
-        url: params.url.clone(),
-        preload_script,
-        popup_policy,
-        permission_policy,
-        dialog_policy: params.dialog_policy,
-        download_signals: params.download_signals,
+    let mut client = webrender::CefClientImpl::build(
+        handler,
+        cursor_type.clone(),
+        queues.clone(),
+        popup_policy.clone(),
+    );
+    let cef_url: CefStringUtf16 = params.url.as_str().into();
+    let Some(browser) = cef::browser_host_create_browser_sync(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&cef_url),
+        Some(&browser_settings),
+        Some(&mut extra_info),
+        Some(&mut context),
+    ) else {
+        queues.permissions.close("browser_closed");
+        queues.dialogs.close("browser_closed");
+        queues.downloads.close();
+        queues.audio_shutdown_flag.store(true, Ordering::Relaxed);
+        shutdown_renderer(&mut render_mode, None);
+        let message = if shared_texture {
+            "browser_host_create_browser_sync returned None (accelerated)"
+        } else {
+            "browser_host_create_browser_sync returned None"
+        };
+        return Err(CefError::BrowserCreationFailed(message.into()));
     };
-
-    if use_accelerated {
-        create_accelerated_browser(
-            app,
-            &window_info,
-            &browser_settings,
-            context.as_mut(),
-            create_params,
-            params.software_target_texture.clone(),
-            params.log_prefix,
-        )?;
-    } else {
-        create_software_browser(
-            app,
-            &browser_settings,
-            context.as_mut(),
-            create_params,
-            params.software_target_texture.clone(),
-            params.log_prefix,
-        )?;
-    }
+    app.state = Some(BrowserState {
+        browser,
+        render_mode,
+        render_size,
+        device_scale_factor,
+        cursor_type,
+        popup_state,
+        popup_policy,
+        event_queues: queues.event_queues.clone(),
+        source_drag: queues.source_drag.clone(),
+        permissions: queues.permissions.clone(),
+        dialogs: queues.dialogs.clone(),
+        downloads: queues.downloads.clone(),
+        audio: queues.into_audio_state(),
+    });
 
     // Set initial visibility after creation, including browsers whose owner
     // was hidden before its first main-loop tick. The CEF pump remains active.
@@ -547,8 +571,7 @@ pub(crate) fn try_create_browser(
 
 pub(crate) fn cleanup_runtime(app: &mut App, popup_texture_2d_rd: Option<&mut Gd<Texture2Drd>>) {
     if app.state.is_none() {
-        app.mark_browser_closed();
-        app.release_cef_if_retained();
+        app.close(crate::cef_init::cef_release);
         return;
     }
     app.mark_browser_closing();
@@ -571,18 +594,8 @@ pub(crate) fn cleanup_runtime(app: &mut App, popup_texture_2d_rd: Option<&mut Gd
         audio.shutdown_flag.store(true, Ordering::Relaxed);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-    if let Some(state) = &mut app.state
-        && let RenderMode::Accelerated {
-            render_state,
-            texture_2d_rd,
-        } = &mut state.render_mode
-    {
-        texture_2d_rd.set_texture_rd_rid(Rid::Invalid);
-        if let Some(popup_texture_2d_rd) = popup_texture_2d_rd {
-            popup_texture_2d_rd.set_texture_rd_rid(Rid::Invalid);
-        }
-        AcceleratedRenderState::shutdown(render_state);
+    if let Some(state) = &mut app.state {
+        shutdown_renderer(&mut state.render_mode, popup_texture_2d_rd);
     }
 
     if let Some(state) = app.state.take()
@@ -592,66 +605,89 @@ pub(crate) fn cleanup_runtime(app: &mut App, popup_texture_2d_rd: Option<&mut Gd
     }
 
     app.clear_runtime_state();
-    app.mark_browser_closed();
-    app.release_cef_if_retained();
+    app.close(crate::cef_init::cef_release);
 }
 
-fn create_software_browser(
-    app: &mut App,
-    browser_settings: &BrowserSettings,
-    context: Option<&mut cef::RequestContext>,
-    params: BrowserCreateParams,
-    software_target_texture: Option<Gd<ImageTexture>>,
-    log_prefix: &str,
-) -> Result<(), CefError> {
-    let BrowserCreateParams {
-        dpi,
-        pixel_width,
-        pixel_height,
-        url,
-        preload_script,
-        popup_policy,
-        permission_policy,
-        dialog_policy,
-        download_signals,
-    } = params;
+/// Both normal cleanup and failed CEF creation must detach the texture before
+/// retiring its backing resources.
+fn shutdown_renderer(mode: &mut RenderMode, _popup_texture: Option<&mut Gd<Texture2Drd>>) {
+    match mode {
+        RenderMode::Software { .. } => {}
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        RenderMode::Accelerated {
+            render_state,
+            texture_2d_rd,
+        } => {
+            texture_2d_rd.set_texture_rd_rid(Rid::Invalid);
+            if let Some(popup) = _popup_texture {
+                popup.set_texture_rd_rid(Rid::Invalid);
+            }
+            AcceleratedRenderState::shutdown(render_state);
+        }
+    }
+}
+
+fn prepare_renderer(
+    params: &BackendCreateParams,
+    pixel_width: i32,
+    pixel_height: i32,
+    queues: &webrender::ClientQueues,
+) -> Result<PreparedRenderer, CefError> {
+    let size = PhysicalSize::new(pixel_width as f32, pixel_height as f32);
+    if should_use_accelerated_osr(params.enable_accelerated_osr, params.log_prefix) {
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        match AcceleratedRenderState::create(pixel_width as u32, pixel_height as u32) {
+            Ok(render_state) => {
+                godot::global::godot_print!(
+                    "[{}] Creating browser in accelerated rendering mode",
+                    params.log_prefix
+                );
+                let rid = render_state
+                    .lock()
+                    .map_err(|_| CefError::GpuDeviceError("Snapshot state lock poisoned".into()))?
+                    .dst_rd_rid;
+                let mut texture_2d_rd = Texture2Drd::new_gd();
+                texture_2d_rd.set_texture_rd_rid(rid);
+                let mut handler = PlatformAcceleratedRenderHandler::new(params.dpi, size);
+                handler.set_render_state(render_state.clone());
+                return Ok(PreparedRenderer {
+                    mode: RenderMode::Accelerated {
+                        render_state,
+                        texture_2d_rd,
+                    },
+                    render_size: handler.get_size(),
+                    device_scale_factor: handler.get_device_scale_factor(),
+                    cursor_type: handler.get_cursor_type(),
+                    popup_state: handler.get_popup_state(),
+                    handler: webrender::AcceleratedOsrHandler::build(
+                        handler,
+                        queues.event_queues.clone(),
+                        queues.source_drag.clone(),
+                    ),
+                });
+            }
+            Err(AcceleratedInitializationError::Importer(error)) => {
+                godot::global::godot_warn!(
+                    "[{}] Failed to create GPU texture importer ({}), falling back to software rendering",
+                    params.log_prefix,
+                    error
+                );
+            }
+            Err(AcceleratedInitializationError::Resources(error)) => {
+                return Err(CefError::GpuDeviceError(error));
+            }
+        }
+    }
+
     godot::global::godot_print!(
         "[{}] Creating browser in software rendering mode",
-        log_prefix
+        params.log_prefix
     );
-    let window_info = WindowInfo {
-        bounds: cef::Rect {
-            x: 0,
-            y: 0,
-            width: pixel_width,
-            height: pixel_height,
-        },
-        windowless_rendering_enabled: true as _,
-        shared_texture_enabled: false as _,
-        external_begin_frame_enabled: true as _,
-        ..Default::default()
-    };
-
-    let render_handler = cef_app::OsrRenderHandler::new(
-        dpi,
-        PhysicalSize::new(pixel_width as f32, pixel_height as f32),
-    );
-    let frame_buffer = render_handler.get_frame_buffer();
-    let render_size = render_handler.get_size();
-    let device_scale_factor = render_handler.get_device_scale_factor();
-    let cursor_type = render_handler.get_cursor_type();
-    let popup_state: PopupStateQueue = render_handler.get_popup_state();
-    let sample_rate = AudioServer::singleton().get_mix_rate();
-    let enable_audio_capture = crate::settings::is_audio_capture_enabled();
-    let queues = webrender::ClientQueues::new(
-        sample_rate,
-        enable_audio_capture,
-        permission_policy,
-        dialog_policy,
-        download_signals,
-    );
-
-    let mut texture = software_target_texture.unwrap_or_else(ImageTexture::new_gd);
+    let handler = cef_app::OsrRenderHandler::new(params.dpi, size);
+    let mut texture = params
+        .software_target_texture
+        .clone()
+        .unwrap_or_else(ImageTexture::new_gd);
     // Avoid Godot's magenta placeholder while waiting for the first CEF paint.
     let initial_bytes =
         vec![0u8; (pixel_width.max(1) as usize) * (pixel_height.max(1) as usize) * 4];
@@ -666,218 +702,21 @@ fn create_software_browser(
         texture.set_image(&initial_image);
     }
 
-    let cef_render_handler = webrender::SoftwareOsrHandler::build(
-        render_handler,
-        queues.event_queues.clone(),
-        queues.source_drag.clone(),
-    );
-    let mut client = webrender::CefClientImpl::build(
-        cef_render_handler,
-        cursor_type.clone(),
-        queues.clone(),
-        popup_policy.clone(),
-    );
-    let mut extra_info = build_browser_extra_info(preload_script.as_deref())?;
-    let cef_url: CefStringUtf16 = url.as_str().into();
-
-    let browser = cef::browser_host_create_browser_sync(
-        Some(&window_info),
-        Some(&mut client),
-        Some(&cef_url),
-        Some(browser_settings),
-        Some(&mut extra_info),
-        context,
-    )
-    .ok_or_else(|| {
-        queues.permissions.close("browser_closed");
-        queues.dialogs.close("browser_closed");
-        queues.downloads.close();
-        CefError::BrowserCreationFailed("browser_host_create_browser_sync returned None".into())
-    })?;
-
-    let event_queues = queues.event_queues.clone();
-    let source_drag = queues.source_drag.clone();
-    let permissions = queues.permissions.clone();
-    let dialogs = queues.dialogs.clone();
-    let downloads = queues.downloads.clone();
-    app.state = Some(BrowserState {
-        browser,
-        render_mode: RenderMode::Software {
-            frame_buffer,
+    Ok(PreparedRenderer {
+        mode: RenderMode::Software {
+            frame_buffer: handler.get_frame_buffer(),
             texture,
         },
-        render_size,
-        device_scale_factor,
-        cursor_type,
-        popup_state,
-        event_queues,
-        audio: queues.into_audio_state(),
-        source_drag,
-        popup_policy,
-        permissions,
-        dialogs,
-        downloads,
-    });
-
-    Ok(())
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn create_accelerated_browser(
-    app: &mut App,
-    window_info: &WindowInfo,
-    browser_settings: &BrowserSettings,
-    context: Option<&mut cef::RequestContext>,
-    params: BrowserCreateParams,
-    software_target_texture: Option<Gd<ImageTexture>>,
-    log_prefix: &str,
-) -> Result<(), CefError> {
-    godot::global::godot_print!(
-        "[{}] Creating browser in accelerated rendering mode",
-        log_prefix
-    );
-    let mut extra_info = build_browser_extra_info(params.preload_script.as_deref())?;
-    let render_state = match AcceleratedRenderState::create(
-        params.pixel_width as u32,
-        params.pixel_height as u32,
-    ) {
-        Ok(state) => state,
-        Err(AcceleratedInitializationError::Importer(error)) => {
-            godot::global::godot_warn!(
-                "[{}] Failed to create GPU texture importer ({}), falling back to software rendering",
-                log_prefix,
-                error
-            );
-            return create_software_browser(
-                app,
-                browser_settings,
-                context,
-                params,
-                software_target_texture,
-                log_prefix,
-            );
-        }
-        Err(AcceleratedInitializationError::Resources(error)) => {
-            return Err(CefError::GpuDeviceError(error));
-        }
-    };
-    let BrowserCreateParams {
-        dpi,
-        pixel_width,
-        pixel_height,
-        url,
-        preload_script: _,
-        popup_policy,
-        permission_policy,
-        dialog_policy,
-        download_signals,
-    } = params;
-
-    let rd_texture_rid = render_state
-        .lock()
-        .map_err(|_| CefError::GpuDeviceError("Snapshot state lock poisoned".into()))?
-        .dst_rd_rid;
-    let mut texture_2d_rd = Texture2Drd::new_gd();
-    texture_2d_rd.set_texture_rd_rid(rd_texture_rid);
-    let mut render_handler = PlatformAcceleratedRenderHandler::new(
-        dpi,
-        PhysicalSize::new(pixel_width as f32, pixel_height as f32),
-    );
-    render_handler.set_render_state(render_state.clone());
-
-    let render_size = render_handler.get_size();
-    let device_scale_factor = render_handler.get_device_scale_factor();
-    let cursor_type = render_handler.get_cursor_type();
-    let popup_state: PopupStateQueue = render_handler.get_popup_state();
-    let sample_rate = AudioServer::singleton().get_mix_rate();
-    let enable_audio_capture = crate::settings::is_audio_capture_enabled();
-    let queues = webrender::ClientQueues::new(
-        sample_rate,
-        enable_audio_capture,
-        permission_policy,
-        dialog_policy,
-        download_signals,
-    );
-
-    let cef_render_handler = webrender::AcceleratedOsrHandler::build(
-        render_handler,
-        queues.event_queues.clone(),
-        queues.source_drag.clone(),
-    );
-    let mut client = webrender::CefClientImpl::build(
-        cef_render_handler,
-        cursor_type.clone(),
-        queues.clone(),
-        popup_policy.clone(),
-    );
-
-    let cef_url: CefStringUtf16 = url.as_str().into();
-
-    let browser = match cef::browser_host_create_browser_sync(
-        Some(window_info),
-        Some(&mut client),
-        Some(&cef_url),
-        Some(browser_settings),
-        Some(&mut extra_info),
-        context,
-    ) {
-        Some(browser) => browser,
-        None => {
-            queues.permissions.close("browser_closed");
-            queues.dialogs.close("browser_closed");
-            queues.downloads.close();
-            texture_2d_rd.set_texture_rd_rid(Rid::Invalid);
-            AcceleratedRenderState::shutdown(&render_state);
-            return Err(CefError::BrowserCreationFailed(
-                "browser_host_create_browser_sync returned None (accelerated)".into(),
-            ));
-        }
-    };
-
-    let event_queues = queues.event_queues.clone();
-    let source_drag = queues.source_drag.clone();
-    let permissions = queues.permissions.clone();
-    let dialogs = queues.dialogs.clone();
-    let downloads = queues.downloads.clone();
-    app.state = Some(BrowserState {
-        browser,
-        render_mode: RenderMode::Accelerated {
-            render_state,
-            texture_2d_rd,
-        },
-        render_size,
-        device_scale_factor,
-        cursor_type,
-        popup_state,
-        event_queues,
-        audio: queues.into_audio_state(),
-        source_drag,
-        popup_policy,
-        permissions,
-        dialogs,
-        downloads,
-    });
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn create_accelerated_browser(
-    app: &mut App,
-    _window_info: &WindowInfo,
-    browser_settings: &BrowserSettings,
-    context: Option<&mut cef::RequestContext>,
-    params: BrowserCreateParams,
-    software_target_texture: Option<Gd<ImageTexture>>,
-    log_prefix: &str,
-) -> Result<(), CefError> {
-    create_software_browser(
-        app,
-        browser_settings,
-        context,
-        params,
-        software_target_texture,
-        log_prefix,
-    )
+        render_size: handler.get_size(),
+        device_scale_factor: handler.get_device_scale_factor(),
+        cursor_type: handler.get_cursor_type(),
+        popup_state: handler.get_popup_state(),
+        handler: webrender::SoftwareOsrHandler::build(
+            handler,
+            queues.event_queues.clone(),
+            queues.source_drag.clone(),
+        ),
+    })
 }
 
 #[cfg(test)]

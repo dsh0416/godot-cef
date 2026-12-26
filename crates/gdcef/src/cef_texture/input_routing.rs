@@ -35,9 +35,7 @@ impl CefTexture {
                 key.is_alt_pressed(),
                 key.is_meta_pressed(),
             );
-        self.texture2d_helper
-            .bind()
-            .forward_key_event(key, self.ime_active);
+        self.runtime.forward_key_event(key, self.ime_active);
         // The proxy must receive normal Godot key/IME processing to produce
         // text_changed. The browser control has no such native text handler.
         if !deliver_to_proxy && let Some(mut viewport) = self.base().get_viewport() {
@@ -89,46 +87,31 @@ impl CefTexture {
             if focused {
                 self.reconcile_browser_focus();
             }
-            self.texture2d_helper.bind().forward_mouse_button_event(
-                button,
-                pixel_scale,
-                device_scale,
-            );
+            self.runtime
+                .forward_mouse_button_event(button, pixel_scale, device_scale);
             if leave {
                 self.send_browser_mouse_leave();
             }
         } else if let Ok(motion) = event.clone().try_cast::<InputEventMouseMotion>() {
             self.last_pointer_position = motion.get_position();
             self.pointer_state.motion();
-            self.texture2d_helper.bind().forward_mouse_motion_event(
-                motion,
-                pixel_scale,
-                device_scale,
-            );
+            self.runtime
+                .forward_mouse_motion_event(motion, pixel_scale, device_scale);
         } else if let Ok(pan) = event.clone().try_cast::<InputEventPanGesture>() {
-            self.texture2d_helper
-                .bind()
+            self.runtime
                 .forward_pan_gesture_event(pan, pixel_scale, device_scale);
         } else if let Ok(touch) = event.clone().try_cast::<InputEventScreenTouch>() {
             if touch.is_pressed() {
                 self.base_mut().grab_focus();
                 self.reconcile_browser_focus();
             }
-            self.texture2d_helper.bind_mut().forward_screen_touch_event(
-                touch,
-                pixel_scale,
-                device_scale,
-            );
+            self.runtime
+                .forward_screen_touch_event(touch, pixel_scale, device_scale);
         } else if let Ok(drag) = event.clone().try_cast::<InputEventScreenDrag>() {
-            self.texture2d_helper.bind_mut().forward_screen_drag_event(
-                drag,
-                pixel_scale,
-                device_scale,
-            );
+            self.runtime
+                .forward_screen_drag_event(drag, pixel_scale, device_scale);
         } else if let Ok(magnify) = event.try_cast::<InputEventMagnifyGesture>() {
-            self.texture2d_helper
-                .bind()
-                .forward_magnify_gesture_event(magnify);
+            self.runtime.forward_magnify_gesture_event(magnify);
         } else {
             // Keys were already routed through _input, including proxy input.
             return;
@@ -156,7 +139,7 @@ impl CefTexture {
 
     pub(super) fn suspend_browser_input(&mut self) {
         self.suspend_browser_focus();
-        self.texture2d_helper.bind_mut().cancel_active_touches();
+        self.runtime.cancel_active_touches();
         let had_mouse = self.pointer_state.has_mouse();
         let captured = self.pointer_state.reset();
         if captured && let Some(host) = self.with_app(|app| app.host()) {
