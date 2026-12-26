@@ -37,6 +37,7 @@ pub(crate) struct BackendCreateParams {
     pub popup_policy: i32,
     pub permission_policy: i32,
     pub dialog_policy: i32,
+    pub download_signals: bool,
     pub preload_script: String,
     pub preload_script_path: String,
     pub software_target_texture: Option<Gd<ImageTexture>>,
@@ -53,6 +54,7 @@ struct BrowserCreateParams {
     popup_policy: PopupPolicyFlag,
     permission_policy: i32,
     dialog_policy: i32,
+    download_signals: bool,
 }
 
 fn color_to_cef_color(color: Color) -> u32 {
@@ -153,9 +155,7 @@ pub(crate) fn should_use_accelerated_osr(enable_accelerated_osr: bool, log_prefi
 
 fn resolve_preload_script(script: &str, path: &str) -> Result<Option<String>, CefError> {
     if !script.is_empty() && !path.is_empty() {
-        return Err(CefError::BrowserCreationFailed(
-            "`preload_script` and `preload_script_path` cannot both be set".into(),
-        ));
+        return Err(CefError::ConflictingPreload);
     }
 
     if !script.is_empty() {
@@ -511,6 +511,7 @@ pub(crate) fn try_create_browser(
         popup_policy,
         permission_policy,
         dialog_policy: params.dialog_policy,
+        download_signals: params.download_signals,
     };
 
     if use_accelerated {
@@ -561,6 +562,7 @@ pub(crate) fn cleanup_runtime(app: &mut App, popup_texture_2d_rd: Option<&mut Gd
     if let Some(state) = &app.state {
         state.permissions.close("browser_closed");
         state.dialogs.close("browser_closed");
+        state.downloads.close();
     }
 
     if let Some(state) = &app.state
@@ -611,6 +613,7 @@ fn create_software_browser(
         popup_policy,
         permission_policy,
         dialog_policy,
+        download_signals,
     } = params;
     godot::global::godot_print!(
         "[{}] Creating browser in software rendering mode",
@@ -645,6 +648,7 @@ fn create_software_browser(
         enable_audio_capture,
         permission_policy,
         dialog_policy,
+        download_signals,
     );
 
     let mut texture = software_target_texture.unwrap_or_else(ImageTexture::new_gd);
@@ -687,6 +691,7 @@ fn create_software_browser(
     .ok_or_else(|| {
         queues.permissions.close("browser_closed");
         queues.dialogs.close("browser_closed");
+        queues.downloads.close();
         CefError::BrowserCreationFailed("browser_host_create_browser_sync returned None".into())
     })?;
 
@@ -694,6 +699,7 @@ fn create_software_browser(
     let source_drag = queues.source_drag.clone();
     let permissions = queues.permissions.clone();
     let dialogs = queues.dialogs.clone();
+    let downloads = queues.downloads.clone();
     app.state = Some(BrowserState {
         browser,
         render_mode: RenderMode::Software {
@@ -710,6 +716,7 @@ fn create_software_browser(
         popup_policy,
         permissions,
         dialogs,
+        downloads,
     });
 
     Ok(())
@@ -763,6 +770,7 @@ fn create_accelerated_browser(
         popup_policy,
         permission_policy,
         dialog_policy,
+        download_signals,
     } = params;
 
     let rd_texture_rid = render_state
@@ -788,6 +796,7 @@ fn create_accelerated_browser(
         enable_audio_capture,
         permission_policy,
         dialog_policy,
+        download_signals,
     );
 
     let cef_render_handler = webrender::AcceleratedOsrHandler::build(
@@ -816,6 +825,7 @@ fn create_accelerated_browser(
         None => {
             queues.permissions.close("browser_closed");
             queues.dialogs.close("browser_closed");
+            queues.downloads.close();
             texture_2d_rd.set_texture_rd_rid(Rid::Invalid);
             AcceleratedRenderState::shutdown(&render_state);
             return Err(CefError::BrowserCreationFailed(
@@ -828,6 +838,7 @@ fn create_accelerated_browser(
     let source_drag = queues.source_drag.clone();
     let permissions = queues.permissions.clone();
     let dialogs = queues.dialogs.clone();
+    let downloads = queues.downloads.clone();
     app.state = Some(BrowserState {
         browser,
         render_mode: RenderMode::Accelerated {
@@ -844,6 +855,7 @@ fn create_accelerated_browser(
         popup_policy,
         permissions,
         dialogs,
+        downloads,
     });
     Ok(())
 }

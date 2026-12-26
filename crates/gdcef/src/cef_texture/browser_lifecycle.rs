@@ -76,13 +76,14 @@ impl CefTexture {
             popup_policy: self.popup_policy,
             permission_policy: self.permission_policy,
             dialog_policy: self.dialog_policy,
+            download_signals: true,
             preload_script: self.preload_script.to_string(),
             preload_script_path: self.preload_script_path.to_string(),
             software_target_texture: None,
             log_prefix: "CefTexture",
         };
         if let Err(err) = self.with_app_mut(|app| backend::try_create_browser(app, &params)) {
-            self.with_app_mut(|app| app.mark_browser_closed());
+            self.with_app_mut(|app| app.creation_failed(&err));
             return Err(err);
         }
         self.with_app_mut(|app| app.mark_browser_running());

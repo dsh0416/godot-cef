@@ -461,6 +461,12 @@ CEF 值返回为 `allow`、`block`、`ask`、`default`、`session_only` 或 `unk
 无效的文件路径列表也会返回 `false`，并保留待处理请求。应用提供的 `res://` 或
 `user://` 路径需先用 `ProjectSettings.globalize_path()` 转换，再传给 CEF。
 
+## 下载决策
+
+在 `CefTexture` 上用 `continue_download(id, absolute_path)` 或 `cancel_download(id)` 回应
+`download_requested`，延迟回应时可用 `is_download_pending(id)` 查询状态。
+三个方法均返回 `bool`。路径要求和超时规则见[下载](./downloads.md)。
+
 ## Cookie 与会话管理
 
 这些方法允许您查询、设置和删除 Cookie，以及将 Cookie 存储刷新到磁盘。所有操作都是异步的——结果通过信号传递（参见[信号](./signals.md#cookies_receivedcookies-arraycookieinfo)）。

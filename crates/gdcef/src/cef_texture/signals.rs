@@ -422,7 +422,20 @@ impl CefTexture {
         &mut self,
         events: &VecDeque<crate::browser::DownloadRequestEvent>,
     ) {
+        if events.is_empty() {
+            return;
+        }
+        let Some(downloads) = self.download_controller() else {
+            return;
+        };
         for event in events {
+            let has_listener = !self
+                .base()
+                .get_signal_connection_list("download_requested")
+                .is_empty();
+            if !downloads.prepare_signal(event.id, has_listener) {
+                continue;
+            }
             let download_info = DownloadRequestInfo::from_event(event);
             emit_signal_variants!(self, "download_requested", download_info);
         }

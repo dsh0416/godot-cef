@@ -66,18 +66,22 @@ relative symlinks as well.
 existing output. This keeps every download target available on every host in
 published packages. Use `--allow-partial` only for local development or tests;
 those bundles list only the native targets actually built. Both variants support
-Windows/Linux x86_64 and ARM64 and macOS universal. **Full** includes the complete offline runtime and
-an active core descriptor. **Store** includes only the bootstrap and core native
-libraries (plus the macOS framework plist), icons, license and install metadata;
-the core descriptor remains inactive as `godot_cef.gdextension.in` until the
+Windows/Linux x86_64 and ARM64 and macOS universal. Both packages include the
+license, install metadata, `icons/webview.png` and the three IPC Inspector scenes
+under `inspector/`. These assets are required in the addon source before packing.
+The packer skips editor import metadata and unrelated icons or scenes.
+
+**Full** includes the complete offline runtime and an active core descriptor.
+**Store** ships the bootstrap and core native libraries plus the macOS framework
+plist. The core descriptor remains inactive as `godot_cef.gdextension.in` until the
 native editor installer has downloaded matching CEF files and extracted helpers,
 then the editor exits or restarts to activate the browser extension.
 The bootstrap descriptor is active in both variants. Store archives contain no
 standalone helpers, upstream CEF executables, or CEF libraries.
 
-`validate --variant full|store` requires every target and checks the appropriate
-distribution contract, including the embedded archive digest and the Store's
-strict file allowlist. Omit `--variant` to validate a partial local bundle.
+`validate --variant full|store` requires every target and checks the addon assets,
+each platform's required manifest entries, the embedded archive digest and the
+Store's strict file allowlist. Omit `--variant` to validate a partial local bundle.
 Packaging keeps the `dist/addons/godot_cef` ZIP layout. Run
 `node --test scripts/build/pack.test.ts` for archive and distribution regressions.
 

@@ -285,11 +285,12 @@ func _ready():
     cef_texture.download_requested.connect(_on_download_requested)
 
 func _on_download_requested(download_info: DownloadRequestInfo):
-    print("Download: %s (%d bytes)" % [download_info.suggested_file_name, download_info.total_bytes])
+    print("Declining: ", download_info.suggested_file_name)
+    cef_texture.cancel_download(download_info.id)
 ```
 
 ::: tip
-Downloads don't start automatically—handle this signal to show a confirmation dialog or save the file.
+Use `continue_download(id, absolute_path)` or `cancel_download(id)` within 60 seconds. See [Downloads](./downloads.md).
 :::
 
 ## `download_updated(download_info: DownloadUpdateInfo)`

@@ -568,6 +568,12 @@ wrong-type IDs. An invalid file path selection returns `false` and leaves the
 request pending. Resolve application-provided `res://` or `user://` paths with
 `ProjectSettings.globalize_path()` before passing them to CEF.
 
+## Download decisions
+
+On `CefTexture`, answer `download_requested` with `continue_download(id, absolute_path)`
+or `cancel_download(id)`. Use `is_download_pending(id)` to check a delayed decision.
+All three return `bool`. See [Downloads](./downloads.md) for path requirements and deadlines.
+
 ## Cookie & Session Management
 
 These methods allow you to inspect, set, and delete cookies, as well as flush the cookie store to disk. All operations are asynchronous — results are delivered via signals (see [Signals](./signals.md#cookies_receivedcookies-arraycookieinfo)).

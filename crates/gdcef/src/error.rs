@@ -18,6 +18,7 @@ pub enum CefError {
     FrameworkLoadFailed(String),
     /// CEF initialization failed.
     InitializationFailed(String),
+    ConflictingPreload,
     /// Browser creation failed.
     BrowserCreationFailed(String),
     /// Texture import or copy operation failed.
@@ -29,7 +30,10 @@ pub enum CefError {
     /// GPU device access failed.
     GpuDeviceError(String),
     /// Invalid texture size (zero or negative dimensions).
-    InvalidSize { width: f32, height: f32 },
+    InvalidSize {
+        width: f32,
+        height: f32,
+    },
 }
 
 impl fmt::Display for CefError {
@@ -41,6 +45,10 @@ impl fmt::Display for CefError {
             CefError::InitializationFailed(msg) => {
                 write!(f, "Failed to initialize CEF: {}", msg)
             }
+            CefError::ConflictingPreload => write!(
+                f,
+                "`preload_script` and `preload_script_path` cannot both be set"
+            ),
             CefError::BrowserCreationFailed(msg) => {
                 write!(f, "Failed to create browser: {}", msg)
             }
@@ -69,6 +77,7 @@ impl std::error::Error for CefError {
             CefError::PathError(err) => Some(err),
             CefError::FrameworkLoadFailed(_)
             | CefError::InitializationFailed(_)
+            | CefError::ConflictingPreload
             | CefError::BrowserCreationFailed(_)
             | CefError::TextureOperationFailed(_)
             | CefError::ResourceNotFound(_)

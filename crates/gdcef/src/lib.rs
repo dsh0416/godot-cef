@@ -11,6 +11,7 @@ mod cursor;
 mod dialog_info;
 mod dialogs;
 mod display_events;
+mod downloads;
 mod drag;
 mod embedded_helper;
 mod error;

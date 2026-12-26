@@ -263,7 +263,10 @@ impl CefTexture2D {
 
     #[func]
     pub(crate) fn set_preload_script(&mut self, script: GString) {
-        self.preload_script = script;
+        if self.preload_script != script {
+            self.preload_script = script;
+            self.runtime.app_mut().reset_creation_retry();
+        }
     }
 
     #[func]
@@ -273,7 +276,10 @@ impl CefTexture2D {
 
     #[func]
     pub(crate) fn set_preload_script_path(&mut self, path: GString) {
-        self.preload_script_path = path;
+        if self.preload_script_path != path {
+            self.preload_script_path = path;
+            self.runtime.app_mut().reset_creation_retry();
+        }
     }
 
     #[func]
