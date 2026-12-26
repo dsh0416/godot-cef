@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PhysicalSize<T> {
     pub width: T,
@@ -12,7 +14,7 @@ impl<T> PhysicalSize<T> {
 
 #[derive(Default)]
 pub struct FrameBuffer {
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub dirty: bool,
@@ -25,7 +27,7 @@ impl FrameBuffer {
 
     /// Update the buffer with new RGBA pixel data
     pub fn update(&mut self, data: Vec<u8>, width: u32, height: u32) {
-        self.data = data;
+        self.data = Arc::new(data);
         self.width = width;
         self.height = height;
         self.dirty = true;
@@ -41,7 +43,7 @@ impl FrameBuffer {
 pub struct PopupState {
     pub visible: bool,
     pub rect: PopupRect,
-    pub buffer: Vec<u8>,
+    pub buffer: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub dirty: bool,
@@ -63,7 +65,7 @@ impl PopupState {
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
         if !visible {
-            self.buffer.clear();
+            self.buffer = Arc::default();
             self.width = 0;
             self.height = 0;
         }
@@ -81,7 +83,7 @@ impl PopupState {
     }
 
     pub fn update_buffer(&mut self, data: Vec<u8>, width: u32, height: u32) {
-        self.buffer = data;
+        self.buffer = Arc::new(data);
         self.width = width;
         self.height = height;
         self.dirty = true;

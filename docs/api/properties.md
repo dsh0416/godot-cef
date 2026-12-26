@@ -233,6 +233,15 @@ cef_texture.url = "https://example.com/game-ui"
 print("Currently at: ", cef_texture.url)
 ```
 
+### Reading local files
+
+For `res://` and `user://` URLs the browser reads files on demand in chunks of
+up to 64 KiB. A normal request returns `200`. A usable byte range returns `206`,
+including multipart responses for up to ten ranges. When no valid range can
+select any byte, the response is `416` with `Content-Range: bytes */<size>`.
+A malformed range with no usable members or more than ten usable ranges falls
+back to the whole file. Closing or cancelling the response releases its file.
+
 ## Accelerated OSR
 
 The `enable_accelerated_osr` property controls whether GPU acceleration is used for rendering:

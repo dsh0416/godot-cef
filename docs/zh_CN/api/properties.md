@@ -224,6 +224,14 @@ cef_texture.url = "https://example.com/game-ui"
 print("Currently at: ", cef_texture.url)
 ```
 
+### 读取本地文件
+
+浏览器按需读取 `res://` 和 `user://` 文件，单次最多读取 64 KiB。普通请求返回
+`200`，命中有效字节范围时返回 `206`，最多支持十个范围的多段响应。范围语法有效
+但没有命中任何字节时，返回 `416` 和 `Content-Range: bytes */<size>`。
+范围格式错误且没有有效项，或可用范围超过十个时，回退到整个文件。
+读完或取消响应后释放文件。
+
 ## 加速离屏渲染
 
 `enable_accelerated_osr` 属性控制是否使用 GPU 加速渲染：

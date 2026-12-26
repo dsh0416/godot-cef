@@ -11,8 +11,8 @@
 
 mod handler;
 mod mime;
-mod multipart;
 mod range;
+mod response;
 
 pub use handler::{
     register_res_scheme_handler_on_context, register_user_scheme_handler_on_context,

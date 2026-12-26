@@ -85,6 +85,8 @@ audio_player.stream = audio_stream
 #### `push_audio_to_playback(playback: AudioStreamGeneratorPlayback) -> int`
 
 将 CEF 缓冲的音频数据推送到给定的播放器。返回推送的帧数。
+每次调用会根据播放器的剩余容量批量提交音频。缓冲区已满或播放器拒绝本批数据时，
+方法返回零，不消耗这批数据。采集队列最多保留 100 个包，超出时淘汰最旧的包。
 
 在 `_process()` 中每帧调用此方法以持续提供音频数据。
 

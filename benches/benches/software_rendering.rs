@@ -1,8 +1,9 @@
 //! Benchmarks for software rendering buffer operations.
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use software_render::{DestBuffer, PopupBuffer, composite_popup};
+use software_render::{DestBuffer, PopupBuffer, bgra_to_rgba, composite_popup, prepare_upload};
 use std::hint::black_box;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Optimized: precompute strides outside the loop.
 fn composite_popup_chunks(dst: &mut DestBuffer, popup: &PopupBuffer) {
@@ -205,59 +206,101 @@ fn bench_composite_popup_edge_cases(c: &mut Criterion) {
     group.finish();
 }
 
+fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const MENU_WIDTH: u32 = 300;
+const MENU_HEIGHT: u32 = 200;
+
+fn menu(data: &[u8]) -> PopupBuffer<'_> {
+    PopupBuffer {
+        data,
+        width: MENU_WIDTH,
+        height: MENU_HEIGHT,
+        x: 100,
+        y: 100,
+    }
+}
+
+/// One view paint through CPU upload staging, with an already painted RGBA popup
+/// when visible. A fresh Vec models the copy into PackedByteArray. This excludes
+/// Godot Image creation, texture upload, GPU work and thread contention.
+/// Throughput counts input BGRA bytes. The untimed check also reports cumulative
+/// pixel buffer capacities allocated per iteration, excluding Arc and allocator
+/// metadata, pre-existing inputs and retained buffers from earlier iterations.
 fn bench_full_update_cycle(c: &mut Criterion) {
     let mut group = c.benchmark_group("full_update_cycle");
 
-    let resolutions = [(1920, 1080, "1080p"), (2560, 1440, "1440p")];
+    for (width, height, name) in [
+        (1920, 1080, "1080p"),
+        (2560, 1440, "1440p"),
+        (3840, 2160, "4K"),
+    ] {
+        let (bgra, popup) = create_test_buffers(width, height, MENU_WIDTH, MENU_HEIGHT);
+        group.throughput(Throughput::Bytes(bgra.len() as u64));
+        let popup = Mutex::new(Arc::new(popup));
 
-    for (width, height, name) in resolutions {
-        let buffer_size = (width * height * 4) as u64;
-        group.throughput(Throughput::Bytes(buffer_size));
+        for (visible, case) in [(false, "without_popup"), (true, "with_popup")] {
+            let legacy_view = Mutex::new(Vec::new());
+            let snapshot_view = Mutex::new(Arc::new(Vec::new()));
 
-        let popup_width = 300u32;
-        let popup_height = 200u32;
-        let (frame_buffer, popup_buffer) =
-            create_test_buffers(width, height, popup_width, popup_height);
+            let locked_clone = || {
+                let rgba = bgra_to_rgba(black_box(&bgra));
+                *lock(&legacy_view) = rgba;
+                let frame = lock(&legacy_view);
+                let mut pixels = frame.clone();
+                let mut allocated = frame.capacity() + pixels.capacity();
+                if visible {
+                    let overlay = lock(&popup).as_ref().clone();
+                    allocated += overlay.capacity();
+                    composite_popup(
+                        &mut DestBuffer {
+                            data: &mut pixels,
+                            width,
+                            height,
+                        },
+                        &menu(&overlay),
+                    );
+                }
+                let upload = black_box(pixels.as_slice()).to_vec();
+                drop(frame);
+                (allocated + upload.capacity(), upload)
+            };
 
-        // Simulate the full update path: clone + composite
-        group.bench_with_input(
-            BenchmarkId::new("with_popup", name),
-            &(&frame_buffer, &popup_buffer),
-            |b, (fb, popup_data)| {
-                b.iter(|| {
-                    let mut composited = fb.to_vec();
-                    let mut dst = DestBuffer {
-                        data: &mut composited,
-                        width,
-                        height,
-                    };
-                    let popup = PopupBuffer {
-                        data: popup_data,
-                        width: popup_width,
-                        height: popup_height,
-                        x: 100,
-                        y: 100,
-                    };
-                    composite_popup(&mut dst, &popup);
+            let snapshot = || {
+                let rgba = Arc::new(bgra_to_rgba(black_box(&bgra)));
+                let previous = std::mem::replace(&mut *lock(&snapshot_view), rgba);
+                drop(previous);
+                let frame = Arc::clone(&lock(&snapshot_view));
+                let overlay = visible.then(|| Arc::clone(&lock(&popup)));
+                let popup = overlay.as_ref().map(|data| menu(data));
+                let mut allocated = frame.capacity();
+                let pixels = prepare_upload(frame, width, height, popup.as_ref());
+                if visible {
+                    allocated += pixels.capacity();
+                }
+                let upload = black_box(pixels.as_slice()).to_vec();
+                (allocated + upload.capacity(), upload)
+            };
 
-                    black_box(composited)
-                })
-            },
-        );
-
-        // Without popup (just clone)
-        group.bench_with_input(
-            BenchmarkId::new("without_popup", name),
-            &frame_buffer,
-            |b, fb| {
-                b.iter(|| {
-                    let cloned = fb.clone();
-                    black_box(cloned)
-                })
-            },
-        );
+            {
+                let (old_bytes, reference) = locked_clone();
+                let (new_bytes, result) = snapshot();
+                assert_eq!(reference, result);
+                eprintln!(
+                    "{name}/{case} pixel allocation bytes: locked_clone={old_bytes}, snapshot={new_bytes}"
+                );
+            }
+            group.bench_function(
+                BenchmarkId::new(format!("locked_clone_{case}"), name),
+                |b| b.iter(locked_clone),
+            );
+            group.bench_function(BenchmarkId::new(format!("snapshot_{case}"), name), |b| {
+                b.iter(snapshot)
+            });
+        }
     }
-
     group.finish();
 }
 

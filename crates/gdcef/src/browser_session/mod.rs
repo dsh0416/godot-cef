@@ -1,6 +1,8 @@
 //! One browser session per Godot owner. Only the owner schedules frames and owns UI.
+mod audio;
 pub(crate) mod backend;
 mod commands;
+mod software;
 
 use crate::{browser::App, cef_init};
 use cef::{ImplBrowser, ImplFrame};
@@ -126,14 +128,11 @@ impl BrowserSession {
         )
     }
 
-    pub(crate) fn update_primary_texture(
-        &mut self,
-        log_prefix: &str,
-    ) -> Option<Gd<godot::classes::Texture2Drd>> {
-        let Some(state) = &mut self.app.state else {
-            return None;
-        };
-        backend::update_primary_texture(state, log_prefix)
+    pub(crate) fn update_primary_texture(&mut self) -> backend::TextureUpdate {
+        self.app.state.as_mut().map_or(
+            backend::TextureUpdate::Unchanged,
+            backend::update_primary_texture,
+        )
     }
 
     pub(crate) fn request_external_begin_frame(&self) {

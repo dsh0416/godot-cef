@@ -35,9 +35,9 @@ impl CefTexture {
             None
         };
 
-        let replacement = self.runtime.update_primary_texture("CefTexture");
+        let replacement = self.runtime.update_primary_texture();
 
-        if let Some(tex) = replacement {
+        if let backend::TextureUpdate::Rebound(tex) = replacement {
             self.base_mut().set_texture(&tex);
         } else if let Some(texture) = initial_texture {
             self.base_mut().set_texture(&texture);
