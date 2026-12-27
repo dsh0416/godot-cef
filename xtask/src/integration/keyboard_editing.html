@@ -32,12 +32,21 @@
   let events = [];
   let clipboardEvents = [];
   let customActions = 0;
-  window.prepareKeyboardEditing = (next, nextAction) => {
+  // The driver sends its initial click and eval in the same tick. CEF can
+  // deliver them in either order. Let the click finish positioning the caret
+  // before seeding the first Enter or copy selection.
+  const editorClicked = new Promise(resolve => {
+    editor.addEventListener('click', event => {
+      if (event.isTrusted && event.button === 0) requestAnimationFrame(resolve);
+    });
+  });
+  window.prepareKeyboardEditing = async (next, nextAction) => {
     if (!Object.hasOwn(seeds, nextAction)
         || (!clipboardCase && (nextAction === 'copy' || nextAction === 'paste'))) {
       fail(`Editing action not allowed: ${nextAction}`);
       return;
     }
+    await editorClicked;
     phase = next;
     action = nextAction;
     events = [];
@@ -48,7 +57,8 @@
     const cursor = action === 'enter' || action === 'keypad_enter' ? 5 : action === 'paste' ? 7 : 0;
     editor.setSelectionRange(cursor, action === 'copy' ? editor.value.length : cursor);
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      report({type: 'editing_focus', phase, target: document.activeElement.id}).catch(fail);
+      report({type: 'editing_focus', phase, target: document.activeElement.id,
+              start: editor.selectionStart, end: editor.selectionEnd}).catch(fail);
     }));
   };
   const selectedEditorText = () =>
@@ -95,6 +105,7 @@
         ensureCopySelection();
       }
       events.push({type, key: event.key, code: event.code, keyCode: event.keyCode,
+                   start: editor.selectionStart, end: editor.selectionEnd,
                    repeat: event.repeat, trusted: event.isTrusted,
                    ctrl: event.ctrlKey, meta: event.metaKey});
       // Simulate an editor's own shortcut dispatch. A direct Frame.select_all()
