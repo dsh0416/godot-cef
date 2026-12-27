@@ -278,15 +278,15 @@ results. Failed, cancelled, or unexpectedly skipped required work cannot pass.
 
 On PRs, main pushes, and manual runs, formatting and version validation run
 before the expensive checks. Gate requires three native Test targets, five
-Clippy targets, the Linux x64 release build and Godot headless integration
+Clippy targets, the Linux and Windows x64 release builds and Godot headless integration
 tests, the docs build, and instrumented unit coverage from the macOS ARM64,
 Windows x64, and Linux x64 Test jobs (Linux also covers the Godot headless
 suite) uploaded to Codecov. The ARM64 Windows/Linux targets are checked by
 Clippy instead of separate cross-target Test jobs.
 
-PRs do not build the macOS universal, Windows, or Linux ARM64 release bundles
-or pack the Full and Store addons; those checks run on main pushes and manual
-runs. On `v*` tag pushes, Preflight, Test, and Documentation are intentionally
+Main pushes and manual runs also build macOS universal and Windows/Linux
+ARM64, run macOS headless browser contracts, validate the extracted Full and
+Store ZIPs, and [export both variants on Linux](tests/export/README.md). On `v*` tag pushes, Preflight, Test, and Documentation are intentionally
 skipped; Gate still requires all platform builds and both packages. Tag pushes and manual
 tag runs create draft releases with both archives after Gate. Main pushes and
 manual runs deploy Pages after Gate. Publication/deployment are downstream and
@@ -370,8 +370,10 @@ Run the Rust harness guards without Godot or CEF:
 cargo test --locked -p xtask integration::
 ```
 
-CI runs all 14 cases after the native Linux x64 release build, and their result
-is part of the required Build/Gate checks. Each case has a separate process and
+Linux and Windows x64 run the default Rust integration cases on release
+bundles. Only Linux opts into clipboard writes under a private Xvfb server.
+Both also run [lifecycle](tests/lifecycle/README.md) and
+[browser API and audio](tests/browser/README.md) contracts in GDScript. Each case has a separate process and
 CEF profile, independent inner/outer deadlines, a structured result, and a clean
 exit requirement. JSON, JUnit and Godot logs are uploaded even on failures.
 
@@ -389,12 +391,15 @@ toolchain's `llvm-tools-preview` component. Coverage collection replaces each
 target's plain unit run instead of duplicating it. Linux x64 additionally runs
 the complete Godot headless suite before the workspace unit tests, so its LCOV
 report combines both.
+The Linux job also repeats the IPC case with continuous LLVM profiles to
+retain renderer counters when CEF exits without flushing them. A warning
+identifies missing V8 counters separately from test failures.
 The Linux headless-only report must contain executed lines from both `CefTexture`
 and `CefTexture2D`; this checks that Godot's dynamically loaded production
 library actually writes coverage data. The test addon and benchmarks are
 excluded from reports; production crates and the Rust xtask remain included.
 Coverage binaries never enter release packages. macOS collects unit-test coverage
-only because the headless integration runner does not support macOS.
+only. Its release build runs the GDScript suites separately.
 
 To reproduce on Linux x64, first install the CEF build/runtime dependencies and
 set `CEF_PATH` as for a normal bundle. Run the following in a subshell to keep the
@@ -408,12 +413,18 @@ mise exec -- rustup component add llvm-tools-preview
   target=x86_64-unknown-linux-gnu
   export CARGO_TARGET_DIR="$PWD/target/coverage-build"
   export LD_LIBRARY_PATH="${CEF_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Cllvm-args=--runtime-counter-relocation"
   coverage_env="$(mise exec -- cargo llvm-cov show-env --sh --target "$target")"
   eval "$coverage_env"
   mise exec -- cargo llvm-cov clean --workspace
   mise run bundle --target "$target" --target-dir "$CARGO_TARGET_DIR"
   xvfb-run -a mise exec -- cargo xtask integration --target "$target" \
     --godot "$(mise which godot)" --output target/coverage/integration
+  LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/godot-cef-renderer-%p-%m%c.profraw" \
+    xvfb-run -a mise exec -- cargo xtask integration --target "$target" \
+      --case CefTexture:js_ipc --godot "$(mise which godot)" --output target/coverage/renderer
+  xvfb-run -a mise exec -- node tests/lifecycle/run.ts --godot "$(mise which godot)"
+  xvfb-run -a mise exec -- node tests/browser/run.ts --godot "$(mise which godot)"
   mise exec -- cargo test --locked --workspace --all-features --target "$target"
   mise exec -- cargo llvm-cov report --target "$target" \
     --ignore-filename-regex '(gdcef_itest|benches)' \

@@ -87,7 +87,14 @@ jobs:
             --godot "$godot" --cef-source "$CEF_PATH_ARM64" \
             --cef-source-x64 "$CEF_PATH_X64" --output target/bootstrap-tests
 
-      - name: Upload installer evidence
+      - name: Run headless browser contracts on macOS
+        timeout-minutes: 20
+        run: |
+          godot="$(mise where godot)/Godot.app/Contents/MacOS/Godot"
+          mise exec -- node tests/lifecycle/run.ts --godot "$godot"
+          mise exec -- node tests/browser/run.ts --godot "$godot"
+
+      - name: Upload installer and browser evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -95,6 +102,9 @@ jobs:
           path: |
             target/bootstrap-tests/**/summary.json
             target/bootstrap-tests/**/*.log
+            target/lifecycle-tests/*/summary.json
+            target/lifecycle-tests/*/*.log
+            target/browser-tests/*/*.log
           retention-days: 14
           if-no-files-found: warn
 
@@ -111,17 +121,12 @@ jobs:
           retention-days: 30
 
   build-windows:
-    if: ${{ github.event_name != 'pull_request' }}
     runs-on: windows-latest
     name: Windows (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            msvc_arch: x64
-          - target: aarch64-pc-windows-msvc
-            msvc_arch: amd64_arm64
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64-pc-windows-msvc"]' || '["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]') }}
 
     steps:
       - name: Checkout repository
@@ -133,7 +138,7 @@ jobs:
         uses: ./.github/actions/setup-rust-cef
         with:
           target: ${{ matrix.target }}
-          msvc-arch: ${{ matrix.msvc_arch }}
+          msvc-arch: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'x64' || 'amd64_arm64' }}
 
       - name: Build and bundle for Windows
         env:
@@ -157,7 +162,25 @@ jobs:
           if ($godot.Count -ne 1) { throw "Expected one Godot console executable in $godotInstall" }
           mise exec -- node tests/bootstrap/run.ts --addon addons/godot_cef --godot "$($godot[0].FullName)" --cef-source "$env:CEF_PATH" --output target/bootstrap-tests
 
-      - name: Upload installer evidence
+      - name: Run headless browser contracts on Windows
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        timeout-minutes: 30
+        shell: pwsh
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          $godotInstall = mise where godot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $godot = @(Get-ChildItem -LiteralPath $godotInstall -Filter 'Godot_v*_console.exe' -File)
+          if ($godot.Count -ne 1) { throw "Expected one Godot console executable in $godotInstall" }
+          # Include both cross-site iframe wheel cases. Leave clipboard writes disabled.
+          mise exec -- cargo xtask integration --release --target x86_64-pc-windows-msvc --godot "$($godot[0].FullName)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mise exec -- node tests/lifecycle/run.ts --godot "$($godot[0].FullName)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mise exec -- node tests/browser/run.ts --godot "$($godot[0].FullName)"
+
+      - name: Upload installer and browser evidence
         if: always() && matrix.target == 'x86_64-pc-windows-msvc'
         uses: actions/upload-artifact@v7
         with:
@@ -165,10 +188,18 @@ jobs:
           path: |
             target/bootstrap-tests/**/summary.json
             target/bootstrap-tests/**/*.log
+            target/lifecycle-tests/*/summary.json
+            target/lifecycle-tests/*/*.log
+            target/browser-tests/*/*.log
+            target/integration/**/summary.json
+            target/integration/**/junit.xml
+            target/integration/**/result.json
+            target/integration/**/godot.log
           retention-days: 14
           if-no-files-found: warn
 
       - name: Prepare artifacts
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           mise exec -- node scripts/build/main.ts stage-artifact --target ${{ matrix.target }} --output artifacts/${{ matrix.target }}
@@ -176,6 +207,7 @@ jobs:
           tar -cf artifacts/gdcef-${{ matrix.target }}.tar -C artifacts/${{ matrix.target }} .
 
       - name: Upload artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: gdcef-${{ matrix.target }}

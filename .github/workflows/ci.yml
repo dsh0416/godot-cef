@@ -95,8 +95,8 @@ jobs:
             exit 1
           fi
           if [[ "$PULL_REQUEST" == "true" ]]; then
-            require_jobs Build "$BUILD_JOBS" '["build-linux"]'
-            require_jobs Build "$BUILD_JOBS" '["build-macos","build-windows","pack"]' skipped
+            require_jobs Build "$BUILD_JOBS" '["build-linux","build-windows"]'
+            require_jobs Build "$BUILD_JOBS" '["build-macos","pack"]' skipped
           else
             require_jobs Build "$BUILD_JOBS" '["build-macos","build-windows","build-linux","pack"]'
           fi

@@ -113,6 +113,9 @@ jobs:
           unset RUSTC_WRAPPER
           export CARGO_TARGET_DIR="$PWD/target/coverage-build"
           export LD_LIBRARY_PATH="${CEF_PATH}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # CEF renderer processes can exit without running LLVM's atexit
+          # hook. Enable relocatable counters only in this instrumented build.
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Cllvm-args=--runtime-counter-relocation"
           coverage_env="$(mise exec -- cargo llvm-cov show-env --sh --target "$target")"
           eval "$coverage_env"
           mise exec -- cargo llvm-cov clean --workspace
@@ -125,6 +128,13 @@ jobs:
           xvfb-run -a -s '-screen 0 1024x768x24' mise exec -- cargo xtask integration \
             --target "$target" --godot "$(mise which godot)" \
             --output target/coverage/integration --allow-clipboard-writes
+
+          # Exercise a known renderer round trip with continuous profiles (%c).
+          # Keep regular exit-time profiles for the main suite and unit tests.
+          LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/godot-cef-renderer-%p-%m%c.profraw" \
+            xvfb-run -a mise exec -- cargo xtask integration --target "$target" \
+              --case CefTexture:js_ipc --godot "$(mise which godot)" \
+              --output target/coverage/renderer
 
           xvfb-run -a mise exec -- node tests/lifecycle/run.ts \
             --godot "$(mise which godot)" --output target/coverage/lifecycle
@@ -142,6 +152,12 @@ jobs:
                 (.filename | endswith("crates/gdcef/src/" + $class + "/mod.rs")) and
                 .summary.lines.covered > 0))
           ' target/coverage/headless.json
+
+          jq -r '.data[0].files[] | select(.filename | endswith("/cef_app/src/v8_handlers.rs")) |
+            "Renderer V8 lines hit: \(.summary.lines.covered) / \(.summary.lines.count)"' target/coverage/headless.json
+          if ! jq -e 'any(.data[0].files[]; (.filename | endswith("/cef_app/src/v8_handlers.rs")) and .summary.lines.covered > 0)' target/coverage/headless.json; then
+            echo "::warning::IPC passed but renderer counters are missing from the coverage report"
+          fi
 
           mise exec -- cargo test --locked --workspace --all-features --target "$target"
           mise exec -- cargo llvm-cov report "${report_args[@]}" \
@@ -205,6 +221,8 @@ jobs:
             target/coverage/lifecycle/*/summary.json
             target/coverage/lifecycle/*/*.log
             target/coverage/browser/*/*.log
+            target/coverage/renderer/**/summary.json
+            target/coverage/renderer/**/godot.log
           retention-days: 14
           if-no-files-found: warn
 
