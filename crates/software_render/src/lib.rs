@@ -3,8 +3,7 @@ use wide::u8x16;
 
 /// Shuffle indices for BGRA -> RGBA conversion.
 /// [B,G,R,A] at indices [0,1,2,3] -> [R,G,B,A] means pick [2,1,0,3] for each pixel.
-const BGRA_TO_RGBA_INDICES: u8x16 =
-    u8x16::new([2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15]);
+const BGRA_TO_RGBA_INDICES: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
 
 /// Converts BGRA pixel data to RGBA using SIMD operations.
 /// Processes 16 bytes (4 pixels) at a time for optimal performance.
@@ -12,13 +11,13 @@ pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     let mut rgba = vec![0u8; bgra.len()];
 
     // Process 16 bytes (4 pixels) at a time using SIMD
+    let indices = u8x16::from(BGRA_TO_RGBA_INDICES);
     let simd_chunks = bgra.len() / 16;
     for i in 0..simd_chunks {
         let offset = i * 16;
         let mut src = [0u8; 16];
         src.copy_from_slice(&bgra[offset..offset + 16]);
-        let v = u8x16::new(src);
-        let shuffled = v.shuffle_zeroing(BGRA_TO_RGBA_INDICES);
+        let shuffled = u8x16::from(src).shuffle_zeroing(indices);
         rgba[offset..offset + 16].copy_from_slice(&shuffled.to_array());
     }
 
