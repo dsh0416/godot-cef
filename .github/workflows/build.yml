@@ -433,10 +433,15 @@ jobs:
           PY
           rm -r artifacts
 
-      - name: Setup Linux export tools
+      - name: Setup CEF export tool
         uses: ./.github/actions/setup-toolchain
         with:
-          tools: godot export-cef-dir
+          tools: rust export-cef-dir
+
+      - name: Setup Godot editor
+        uses: ./.github/actions/setup-toolchain
+        with:
+          tools: godot
 
       # Offline installation requires the original archive.json that identifies
       # the CEF build. The Full game runtime intentionally omits that metadata.
