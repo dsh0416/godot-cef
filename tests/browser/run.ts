@@ -16,12 +16,15 @@ const output = await mkdtemp(join(resolve(values.output), "run-"));
 const fixture = join(import.meta.dirname, "fixture");
 const project = await stageProject({ addon: resolve(values.addon), fixture, output });
 const settings = await readFile(join(project, "project.godot"), "utf8");
+const audioPage = await readFile(join(import.meta.dirname, "audio.html"));
 const server = createServer((req, res) => {
   const path = req.url;
   if (path === "/a" || path === "/b") {
     res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
     res.end(`<!doctype html><title>${path}</title><p>Needle needle Needle</p>
       <script>onpageshow = () => alert(location.pathname)</script>`);
+  } else if (path === "/audio") {
+    res.writeHead(200, { "Content-Type": "text/html" }).end(audioPage);
   } else if (path === "/stall") {
     // Keep the main resource open until stop_loading() cancels it.
     res.writeHead(200, { "Content-Type": "text/html" });
@@ -42,14 +45,29 @@ if (!address || typeof address === "string") throw new Error("Missing fixture ad
 const origin = `http://127.0.0.1:${address.port}`;
 console.log(`Browser test evidence: ${output}`);
 try {
-  for (const name of ["CefTexture", "CefTexture2D"]) {
-    const profile = join(output, name).replaceAll("\\", "/");
-    await writeFile(join(project, "project.godot"), settings + `storage/data_path=${JSON.stringify(profile)}\n`);
-    await runGodot({
-      godot, project, log: join(output, `${name}.log`), timeoutMs: 120_000, marker: "GDCEF_PASS",
-      env: { GDCEF_ORIGIN: origin, GDCEF_CLASS: name, GDCEF_OUTPUT: output },
-    });
-    console.log(`${name} passed`);
+  for (const scene of ["main", "audio"]) {
+    const audio = scene === "audio";
+    const config = audio
+      ? settings.replace("disable-gpu", "disable-gpu\\nautoplay-policy=no-user-gesture-required")
+        + "audio/enable_audio_capture=true\n"
+      : settings;
+    for (const name of ["CefTexture", "CefTexture2D"]) {
+      const label = `${scene}-${name}`;
+      const profile = join(output, label).replaceAll("\\", "/");
+      await writeFile(join(project, "project.godot"),
+        config + `storage/data_path=${JSON.stringify(profile)}\n` + (audio ? "[audio]\ndriver/mix_rate=44100\n" : ""));
+      const log = await runGodot({
+        godot, project, log: join(output, `${label}.log`), timeoutMs: 120_000, marker: "GDCEF_PASS",
+        args: [`res://${scene}.tscn`],
+        env: { GDCEF_ORIGIN: origin, GDCEF_CLASS: name, GDCEF_OUTPUT: output },
+      });
+      if (audio && (!log.includes(`[${name}] Accelerated OSR unavailable:`)
+          || !log.includes(`[${name}] Creating browser in software rendering mode`)
+          || log.includes(`[${name}] Creating browser in accelerated rendering mode`))) {
+        throw new Error(`${label}: expected software fallback on the headless renderer`);
+      }
+      console.log(`${label} passed`);
+    }
   }
 } finally {
   server.close();

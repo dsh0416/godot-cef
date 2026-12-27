@@ -290,7 +290,7 @@ jobs:
 
       - name: Check the public browser API
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           xvfb-run -a mise exec -- node tests/browser/run.ts --godot "$(mise which godot)"
 

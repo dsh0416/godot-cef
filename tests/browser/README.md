@@ -29,3 +29,11 @@ CEF receives it, so the Rust tests exercise callback decisions separately.
 A local page uses XMLHttpRequest from its own origin to read a ten-byte file
 through each of `res://` and `user://`, checking 200, 206 and 416 with exact
 bodies. The runner creates and removes a unique user-data subdirectory.
+
+A second process per adapter requests accelerated OSR with the dummy renderer.
+The log must explicitly confirm software fallback. The audio page plays two
+separate Web Audio bursts, with the second triggered by Godot after silence.
+For each burst the player must accept at least 100 ms of fresh frames and the
+isolated 3D audio bus must capture at least 50 ms of audible samples followed by
+350 ms of silence. The resource is also bound to a 3D mesh before startup.
+The audio project uses 44.1 kHz and allows autoplay for the local fixture.
