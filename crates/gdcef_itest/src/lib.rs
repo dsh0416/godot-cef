@@ -227,6 +227,7 @@ impl Runner {
                     | "iframe_ime"
                     | "iframe_scroll"
                     | "drag_selection"
+                    | "drag_session"
             )
         {
             return Err("Harness supplied an unknown class or case".into());
@@ -234,10 +235,10 @@ impl Runner {
         if self.class != "CefTexture"
             && matches!(
                 self.case.as_str(),
-                "inactive_pointer" | "iframe_ime" | "drag_selection"
+                "inactive_pointer" | "iframe_ime" | "drag_selection" | "drag_session"
             )
         {
-            return Err("Window focus and native IME proxy scenarios require CefTexture".into());
+            return Err("Window focus, IME proxy and drag scenarios require CefTexture".into());
         }
         if self.case == "keyboard_clipboard"
             && std::env::var("GDCEF_ITEST_ALLOW_CLIPBOARD_WRITES").as_deref() != Ok("1")
@@ -350,6 +351,9 @@ impl Runner {
             browser.set("popup_policy", &2_i64.to_variant());
             self.connect("popup_requested")?;
         }
+        if self.case == "drag_session" {
+            self.connect("drag_started")?;
+        }
         if matches!(self.case.as_str(), "display_events" | "browser_hidden") {
             self.setup_display_signals()?;
             if self.case == "browser_hidden" {
@@ -377,7 +381,7 @@ impl Runner {
             "iframe-ime"
         } else if self.case == "iframe_scroll" {
             "iframe-scroll"
-        } else if self.case == "drag_selection" {
+        } else if matches!(self.case.as_str(), "drag_selection" | "drag_session") {
             "drag-selection"
         } else if self.case.starts_with("dialog_") {
             "dialogs"
@@ -439,7 +443,7 @@ impl Runner {
             };
             if matches!(
                 self.case.as_str(),
-                "inactive_pointer" | "iframe_ime" | "drag_selection"
+                "inactive_pointer" | "iframe_ime" | "drag_selection" | "drag_session"
             ) {
                 self.attach_input_regression_node(&node)?;
             } else if self.case.starts_with("dialog_")
@@ -531,6 +535,8 @@ impl Runner {
             self.tick_iframe_scroll();
         } else if self.case == "drag_selection" {
             self.tick_drag_selection();
+        } else if self.case == "drag_session" {
+            self.tick_drag_session();
         } else if self.case.starts_with("permission_") {
             self.tick_permissions();
         } else if self.case == "js_ipc" {
@@ -638,6 +644,7 @@ impl Runner {
             }
             "load_error" => self.fail(format!("Browser load failed: {:?}", event.args)),
             "popup_requested" => self.popup_requested(&event.args),
+            "drag_started" => self.drag_started(&event.args),
             "ipc_message" | "ipc_binary_message" | "ipc_data_message" => {
                 self.ipc_event(event.name, &event.args)
             }

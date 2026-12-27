@@ -8,6 +8,7 @@ use godot::classes::{
 use godot::global::{Key, MouseButton};
 
 mod drag_selection;
+mod drag_session;
 
 #[derive(Default)]
 pub(super) struct InputRegressionState {
@@ -16,6 +17,7 @@ pub(super) struct InputRegressionState {
     frame: usize,
     stage_at: Option<Instant>,
     scroll_top: f64,
+    drag_sessions: Vec<i64>,
 }
 
 impl Runner {

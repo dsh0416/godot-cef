@@ -19,12 +19,16 @@
     body: JSON.stringify({generation, phase: 0, ...event}), keepalive: true,
   }).then(response => { if (!response.ok) throw new Error(`Report failed: ${response.status}`); });
   const fail = error => report({type: 'fixture_error', message: String(error)});
-  let starts = 0, trusted = true;
+  let starts = 0, ends = 0, trusted = true;
   const selections = [];
   document.getElementById('source').addEventListener('dragstart', event => {
     event.dataTransfer.setData('text/plain', 'drag fixture');
     const type = `drag_start_${++starts}`;
     requestAnimationFrame(() => report({type, trusted: event.isTrusted}).catch(fail));
+  });
+  document.getElementById('source').addEventListener('dragend', event => {
+    report({type: `drag_end_${++ends}`, trusted: event.isTrusted,
+      effect: event.dataTransfer.dropEffect}).catch(fail);
   });
   for (const id of ['first', 'second']) {
     document.getElementById(id).addEventListener('mouseup', event => {
@@ -35,7 +39,7 @@
     });
   }
   document.getElementById('done').addEventListener('click', event => {
-    report({type: 'drag_result', starts, selections, trusted: trusted && event.isTrusted}).catch(fail);
+    report({type: 'drag_result', starts, ends, selections, trusted: trusted && event.isTrusted}).catch(fail);
   });
   addEventListener('load', () => requestAnimationFrame(() =>
     requestAnimationFrame(() => report({type: 'drag_ready'}).catch(fail))));

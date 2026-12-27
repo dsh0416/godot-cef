@@ -3,7 +3,7 @@
 use super::*;
 use godot::global::MouseButtonMask;
 
-fn move_pointer(window: &mut Gd<Window>, position: Vector2, delta: Vector2) {
+pub(super) fn motion(position: Vector2, delta: Vector2) -> Gd<InputEventMouseMotion> {
     let mut motion = InputEventMouseMotion::new_gd();
     motion.set_position(position);
     motion.set_global_position(position);
@@ -11,10 +11,10 @@ fn move_pointer(window: &mut Gd<Window>, position: Vector2, delta: Vector2) {
     if delta != Vector2::ZERO {
         motion.set_button_mask(MouseButtonMask::LEFT);
     }
-    window.push_input_ex(&motion).in_local_coords(true).done();
+    motion
 }
 
-fn left_button(window: &mut Gd<Window>, position: Vector2, pressed: bool) {
+pub(super) fn button(position: Vector2, pressed: bool) -> Gd<InputEventMouseButton> {
     let mut button = InputEventMouseButton::new_gd();
     button.set_position(position);
     button.set_global_position(position);
@@ -23,15 +23,28 @@ fn left_button(window: &mut Gd<Window>, position: Vector2, pressed: bool) {
     if pressed {
         button.set_button_mask(MouseButtonMask::LEFT);
     }
-    window.push_input_ex(&button).in_local_coords(true).done();
+    button
+}
+
+fn left_button(window: &mut Gd<Window>, position: Vector2, pressed: bool) {
+    window
+        .push_input_ex(&button(position, pressed))
+        .in_local_coords(true)
+        .done();
 }
 
 fn begin_drag(window: &mut Gd<Window>, y: f32) -> Vector2 {
     let start = Vector2::new(18.0, y);
     let end = Vector2::new(230.0, y);
-    move_pointer(window, start, Vector2::ZERO);
+    window
+        .push_input_ex(&motion(start, Vector2::ZERO))
+        .in_local_coords(true)
+        .done();
     left_button(window, start, true);
-    move_pointer(window, end, end - start);
+    window
+        .push_input_ex(&motion(end, end - start))
+        .in_local_coords(true)
+        .done();
     end
 }
 

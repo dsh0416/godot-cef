@@ -198,7 +198,12 @@ const SCENARIOS: &[&str] = &[
 ];
 
 // These exercise CefTexture's embedded Window and hidden native LineEdit.
-const NODE_SCENARIOS: &[&str] = &["inactive_pointer", "iframe_ime", "drag_selection"];
+const NODE_SCENARIOS: &[&str] = &[
+    "inactive_pointer",
+    "iframe_ime",
+    "drag_selection",
+    "drag_session",
+];
 
 fn select_cases(filter: Option<&str>, allow_clipboard_writes: bool) -> Result<Vec<Case>> {
     let cases: Vec<_> = ["CefTexture", "CefTexture2D"]
@@ -484,6 +489,7 @@ mod tests {
             1
         );
         assert!(select_cases(Some("CefTexture2D:drag_selection"), false).is_err());
+        assert!(select_cases(Some("CefTexture2D:drag_session"), false).is_err());
         let defaults = select_cases(None, false)?;
         for class in ["CefTexture", "CefTexture2D"] {
             assert!(

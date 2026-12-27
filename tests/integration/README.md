@@ -101,6 +101,7 @@ focus, native IME proxy and source drag cases run only for `CefTexture`.
 | `iframe_ime` | `CefTexture` inserts ordinary typed ASCII and committed CJK/supplementary Unicode exactly once in root, same-site, cross-site and sandboxed frames, including refocus and return to the root. Arrow and Backspace editing remain functional. Typing continues without refocusing after the root editor handles ArrowDown and Enter. Moving from an editable root into plain cross-site content releases the IME proxy. |
 | `iframe_scroll` | Same-site and cross-site iframe scrollers retain native wheel scrolling after repeated hide/show. A cancelled wheel event must leave the scroller unchanged. |
 | `drag_selection` | With no `drag_started` listener, two trusted browser drags leave no pending session on `CefTexture`. Two consecutive mouse selections in the same Godot frame must each select the expected text, and a subsequent click must reach the page. |
+| `drag_session` | With a `drag_started` listener, `CefTexture` must cancel the first drag on mouse release and the second when regular processing stops while the button is held. A late first-session reply cannot finish the second drag. Both cancellations must produce trusted DOM `dragend` events with no drop, and the next click must work. |
 
 Permission cases use per-instance SIGNAL policy over project DENY_ALL and check
 pending, duplicate, stale-id, and exactly-once completion behavior. Only fake
