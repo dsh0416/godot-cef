@@ -1321,6 +1321,61 @@ mod tests {
     }
 
     #[test]
+    fn notification_prompt_denial_completes_once_and_rejects_a_stale_grant() {
+        let queues = Arc::new(Mutex::new(crate::browser::EventQueues::new()));
+        let controller = PermissionController::new(
+            queues.clone(),
+            permission_policy::SIGNAL,
+            Duration::from_secs(30),
+        );
+        let (callback, results, _) = prompt_probe(&controller, 91);
+        let mask = crate::cef_raw_to_u32!(cef::PermissionRequestTypes::NOTIFICATIONS.get_raw());
+        controller.request_prompt(callback, 91, mask, "https://example.test".to_owned());
+        let id = {
+            let events = lock(&queues);
+            assert_eq!(events.permission_requests.len(), 1);
+            let request = &events.permission_requests[0];
+            assert_eq!(request.permission_type, "notifications");
+            assert_eq!(request.url, "https://example.test");
+            request.request_id
+        };
+        assert!(controller.resolve(id, false));
+        assert!(!controller.resolve(id, true));
+        assert_eq!(*lock(&results), [cef::PermissionRequestResult::DENY]);
+        let events = lock(&queues);
+        assert_eq!(events.permission_request_finished.len(), 1);
+        assert_eq!(
+            events.permission_request_finished[0],
+            (id, "denied".to_owned())
+        );
+    }
+
+    #[test]
+    fn unmapped_ambient_login_prompt_cannot_inherit_allow_all() {
+        use cef::PermissionRequestTypes as P;
+        let ambient = crate::cef_raw_to_u32!(P::AMBIENT_LOGIN.get_raw());
+        let notifications = crate::cef_raw_to_u32!(P::NOTIFICATIONS.get_raw());
+        let mut state = PermissionState::new(permission_policy::ALLOW_ALL, Duration::from_secs(30));
+        for (mask, allowed) in [
+            (notifications, true),
+            (ambient, false),
+            (ambient | notifications, false),
+        ] {
+            let update = state.request(
+                1,
+                mask,
+                String::new(),
+                Scope::Prompt { prompt_id: 1 },
+                prompt_permissions(mask),
+                Instant::now(),
+            );
+            assert!(update.events.is_empty());
+            assert_eq!(update.completions.len(), 1);
+            assert_eq!(update.completions[0].allowed, Some(allowed));
+        }
+    }
+
+    #[test]
     fn every_cef_154_prompt_bit_has_a_distinct_known_label() {
         let all = prompt_permissions((1 << 29) - 1);
         assert_eq!(all.len(), 29);

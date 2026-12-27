@@ -390,17 +390,17 @@ wrap_resource_handler! {
                 return false as _;
             };
             *bytes_skipped = i64::from(ERR_FAILED);
-            let Ok(mut state) = self.handler.state.lock() else {
+            let Ok(state) = self.handler.state.lock() else {
                 return false as _;
             };
-            let Some(resource) = state.as_mut() else {
-                return false as _;
-            };
-            let skipped = resource.skip(bytes_to_skip.max(0) as u64);
-            if skipped == 0 {
+            if state.is_none() || bytes_to_skip <= 0 {
                 return false as _;
             }
-            *bytes_skipped = skipped as i64;
+            // CEF calls Skip(first_byte) before GetResponseHeaders for a
+            // Range request. Open already positioned the response at that
+            // offset. Advancing the body cursor again truncates a 206, and
+            // returning EOF here hides a 416 behind a network error.
+            *bytes_skipped = bytes_to_skip;
             true as _
         }
 

@@ -21,3 +21,11 @@ checks case-sensitive search count and selection movement, CookieManager
 callbacks including HttpOnly filtering and empty results, and real binary
 attachments. Rejecting and accepting a download both invalidate its decision
 ID. Only the accepted download should complete, with the original bytes.
+
+The bridge cases register two IPC listeners, add a duplicate, remove one during
+dispatch and repeat after reload. They also check a live notification setting,
+invalid queries and JavaScript denial. Chromium can suppress a prompt before
+CEF receives it, so the Rust tests exercise callback decisions separately.
+A local page uses XMLHttpRequest from its own origin to read a ten-byte file
+through each of `res://` and `user://`, checking 200, 206 and 416 with exact
+bodies. The runner creates and removes a unique user-data subdirectory.
