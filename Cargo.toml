@@ -10,8 +10,8 @@ repository = "https://github.com/dsh0416/godot-cef"
 
 [workspace.dependencies]
 godot = { version = "0.5.5", features = ["api-4-6", "experimental-threads"] }
-cef = { version = "158.0.0", features = ["sandbox", "accelerated_osr"] }
-cef-dll-sys = { version = "158.0.0", features = ["sandbox"] }
+cef = { version = "158.1.1", features = ["sandbox", "accelerated_osr"] }
+cef-dll-sys = { version = "158.1.1", features = ["sandbox"] }
 process_path = "0.1.4"
 serde = { version = "1.0.229", features = ["derive"] }
 libloading = { version = "0.9.0" }
@@ -49,9 +49,9 @@ libc = "0.2.189"
 criterion = { version = "0.8.2", features = ["html_reports"] }
 url = "2.5.8"
 percent-encoding = "2.3.2"
-adblock = "0.13.5"
+adblock = "0.14.0"
 ciborium = "0.2.2"
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 
 [workspace.lints.rust]
 unconditional_panic = "deny"
