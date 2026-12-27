@@ -86,6 +86,43 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_scaled_popup_clips_in_physical_pixels_without_repainting_the_view()
+    -> Result<(), &'static str> {
+        let mut frame = FrameBuffer::new();
+        frame.update(vec![0; 5 * 5 * 4], 5, 5);
+        let frame = Mutex::new(frame);
+        let mut popup = PopupState::new();
+        popup.set_visible(true);
+        // A 4x2 CSS popup at 150% DPI is already a 6x3 physical bitmap.
+        popup.set_rect(-2, 2, 4, 2);
+        popup.update_buffer((1..=18).flat_map(|n| [n, 0, 0, 255]).collect(), 6, 3);
+        let popup = Mutex::new(popup);
+        let first = Snapshot::take(&frame, &popup).ok_or("missing initial popup")?;
+        popup.lock().map_err(|_| "popup")?.set_rect(2, 0, 4, 2);
+        let next = Snapshot::take(&frame, &popup).ok_or("missing popup move")?;
+
+        // Only the origin is scaled. Left and bottom clipping retain columns
+        // 3..6 of the first two rows, even after the live popup has moved.
+        let mut expected = [[0; 4]; 25];
+        for (index, value) in [(15, 4), (16, 5), (17, 6), (20, 10), (21, 11), (22, 12)] {
+            expected[index] = [value, 0, 0, 255];
+        }
+        if first.compose(|| 1.5).as_slice() != expected.as_flattened() {
+            return Err("incorrect scaled offset, clipping or popup stride");
+        }
+        expected.fill([0; 4]);
+        for (index, value) in [(3, 1), (4, 2), (8, 7), (9, 8), (13, 13), (14, 14)] {
+            expected[index] = [value, 0, 0, 255];
+        }
+        if next.compose(|| 1.5).as_slice() != expected.as_flattened()
+            || Snapshot::take(&frame, &popup).is_some()
+        {
+            return Err("popup move must restore the old area and publish exactly once");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn newer_view_remains_dirty_while_old_snapshot_is_composited() -> Result<(), &'static str> {
         let frame = Mutex::new(FrameBuffer::new());
         let popup = Mutex::new(PopupState::new());

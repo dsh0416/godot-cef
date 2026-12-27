@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CEF audio capture</title>
+<script>
+  const context = new AudioContext();
+  const gain = context.createGain();
+  gain.gain.value = 0.08;
+  gain.connect(context.destination);
+
+  // A fresh, finite source each time. Only Godot can trigger the second
+  // burst, after it has measured silence at the output of its player.
+  async function playBurst() {
+    await context.resume();
+    const tone = context.createOscillator();
+    tone.frequency.value = 600;
+    tone.connect(gain);
+    tone.start();
+    tone.stop(context.currentTime + 1.5);
+  }
+
+  playBurst();
+</script>

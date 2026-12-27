@@ -6,6 +6,16 @@ The harness uses the production addon's public GDScript API. The lifecycle
 fixture uses `res://fixture/page.html`; the pacing and popup scenarios use an
 ephemeral loopback HTTP server. None needs internet access.
 
+The [headless browser tests](../browser/) also request accelerated OSR on
+Godot's dummy renderer. They check software fallback and play two local Web
+Audio bursts through each browser class, including a mesh using `CefTexture2D`
+([#303](https://github.com/dsh0416/godot-cef/issues/303)). A dedicated Godot
+audio bus must receive mixed samples followed by silence for each burst.
+These tests need no microphone or GPU. They cannot verify viewport pixels.
+Rust unit tests cover popup clipping at fractional display scale and the
+macOS guard against querying a non-Metal device
+([#306](https://github.com/dsh0416/godot-cef/pull/306)).
+
 Build a complete native addon first, then run with the repository's Node 26:
 
 ```powershell
