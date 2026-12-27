@@ -71,8 +71,8 @@ distributed addons.
 ## Cases and assertions
 
 Shared browser cases run separately for `CefTexture` and `CefTexture2D`. Window
-focus and native IME proxy cases run only for `CefTexture`, giving 42 default
-cases and two additional clipboard cases with `--allow-clipboard-writes`:
+focus, native IME proxy and source drag cases run only for `CefTexture`.
+`--allow-clipboard-writes` enables two additional clipboard cases.
 
 | Case | Required behavior |
 | --- | --- |
@@ -98,8 +98,10 @@ cases and two additional clipboard cases with `--allow-clipboard-writes`:
 | `keyboard_editing` | Enter and keypad Enter with zero Unicode insert exactly one newline in a textarea. Platform select-all preserves trusted DOM key events and produces actual selection effects. Editor `keydown` handlers can override select-all and prevent paste. This case performs no clipboard writes. |
 | `keyboard_clipboard` | Opt-in only: platform copy/paste shortcuts preserve trusted DOM key events and copy/paste known fixture text. An editor's `keydown` handler can prevent paste. Requires a disposable clipboard and `--allow-clipboard-writes`. |
 | `inactive_pointer` | `CefTexture` in an unfocusable embedded Window receives trusted mouse motion, vertical/horizontal wheel scrolling and pan gestures. Hover survives multiple Godot process frames; clicks, touches and keys remain blocked and the Window remains unfocused. |
-| `iframe_ime` | `CefTexture` inserts ordinary typed ASCII and committed CJK/supplementary Unicode exactly once in root, same-site, cross-site and sandboxed frames, including refocus and return to the root. Arrow and Backspace editing remain functional. Moving from an editable root into plain cross-site content releases the IME proxy. |
-| `iframe_scroll` | Explicit diagnostic only, excluded from the default suite: same-site and cross-site iframe scrollers should retain native wheel scrolling after repeated hide/show. Reproduces the upstream CEF 156 failure; see the [#286 investigation](iframe-scroll-investigation.md). A cancelled wheel event must leave the scroller unchanged. |
+| `iframe_ime` | `CefTexture` inserts ordinary typed ASCII and committed CJK/supplementary Unicode exactly once in root, same-site, cross-site and sandboxed frames, including refocus and return to the root. Arrow and Backspace editing remain functional. Typing continues without refocusing after the root editor handles ArrowDown and Enter. Moving from an editable root into plain cross-site content releases the IME proxy. |
+| `iframe_scroll` | Same-site and cross-site iframe scrollers retain native wheel scrolling after repeated hide/show. A cancelled wheel event must leave the scroller unchanged. |
+| `drag_selection` | With no `drag_started` listener, two trusted browser drags leave no pending session on `CefTexture`. Two consecutive mouse selections in the same Godot frame must each select the expected text, and a subsequent click must reach the page. |
+| `drag_session` | With a `drag_started` listener, `CefTexture` must cancel the first drag on mouse release and the second when regular processing stops while the button is held. A late first-session reply cannot finish the second drag. Both cancellations must produce trusted DOM `dragend` events with no drop, and the next click must work. |
 
 Permission cases use per-instance SIGNAL policy over project DENY_ALL and check
 pending, duplicate, stale-id, and exactly-once completion behavior. Only fake
@@ -152,7 +154,7 @@ The opt-in clipboard case **overwrites the clipboard and does not restore its
 previous contents**. Browser clipboard events cannot snapshot every native
 format, and a failed or timed-out browser cannot reliably restore them. Run it
 only with an isolated/disposable clipboard. Both Linux CI runs opt in inside
-their fresh Xvfb servers, so all 44 default and clipboard cases remain covered. For example:
+their fresh Xvfb servers to cover the clipboard cases. For example:
 
 ```sh
 xvfb-run -a cargo xtask integration --godot "$(mise which godot)" \
@@ -179,12 +181,11 @@ the root DOM editor and document remain focused and that the native LineEdit
 proxy still owns focus. The trusted child click must then release the proxy;
 fixture preparation does not blur the root on the test's behalf.
 
-Run the upstream scrolling diagnostic explicitly with
+The default suite includes the scrolling regression for both browser types.
+Run either case separately with
 `--case CefTexture:iframe_scroll` or `--case CefTexture2D:iframe_scroll`.
-The current CEF 156 runtime fails at the first cross-site hide/show phase;
-these cases remain selectable for testing future CEF runtimes.
-The [runtime investigation](iframe-scroll-investigation.md) records matching
-native input paths and the CEF 156/158 comparison.
+The [#286 investigation](iframe-scroll-investigation.md) records the original
+CEF 156 failure and the comparison with CEF 158.
 
 Startup waits for a successful loopback HTTP health handshake before launching
 Godot, with a two-second deadline. Only connection refusal/timeouts are retried;
