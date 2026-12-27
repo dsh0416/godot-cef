@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+function read(range) {
+  return new Promise(resolve => {
+    const request = new XMLHttpRequest();
+    request.open("GET", "./payload.txt");
+    if (range) request.setRequestHeader("Range", "bytes=" + range);
+    request.onloadend = () => resolve(request.status + "=" + request.responseText);
+    request.send();
+  });
+}
+(async () => {
+  const results = [await read(), await read("2-5"), await read("99-")];
+  alert(location.protocol + "//" + location.host + ":" + results.join());
+})().catch(error => alert("fixture error: " + error));
+</script>

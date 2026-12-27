@@ -31,6 +31,9 @@ func _ready() -> void:
 		browser.texture_size = Vector2i(640, 360)
 	await expect_page("/a")
 	await navigation()
+	await listeners()
+	await prompt()
+	await resources()
 	if browser is CefTexture:
 		await cookies()
 		await downloads()
@@ -67,7 +70,8 @@ func until(condition: Callable, label: String) -> void:
 
 func expect_message(expected: String) -> void:
 	await until(func(): return not messages.is_empty(), expected)
-	check(messages.pop_front() == expected, "expected JS report " + expected)
+	var actual = messages.pop_front()
+	check(actual == expected, "expected JS report %s, got %s" % [expected, actual])
 
 
 func expect_page(path: String) -> void:
@@ -175,3 +179,67 @@ func downloads() -> void:
 			check(FileAccess.get_file_as_bytes(destination) == PackedByteArray([0, 255, 32, 65, 0, 127]), "binary attachment")
 	check(not completed.has(rejected_id), "declined download did not complete")
 	check(not FileAccess.file_exists(output.path_join("decline.bin")), "declined download created no file")
+
+func listeners() -> void:
+	print("Checking V8 listener registration and document replacement")
+	for generation in [1, 2]:
+		if generation == 2:
+			browser.reload()
+			await expect_page("/a")
+		browser.eval("""
+			(() => {
+				const api = window.ipcMessage;
+				const events = [];
+				const once = value => {
+					events.push("once-" + value);
+					api.removeListener(once);
+				};
+				const keep = value => {
+					events.push("keep-" + value);
+					if (value === "end") {
+						setTimeout(() => alert([api.hasListener(once), ...events].join()), 0);
+					}
+				};
+				api.addListener(once);
+				api.addListener(keep);
+				api.addListener(keep);
+				alert("registered-" + api.hasListener(once) + "-" + api.hasListener(keep));
+			})()
+		""")
+		await expect_message("registered-true-true")
+		browser.send_ipc_message(str(generation))
+		browser.send_ipc_message("end")
+		await expect_message("false,once-%d,keep-%d,keep-end" % [generation, generation])
+
+
+func prompt() -> void:
+	print("Checking a non-media permission and the live profile setting")
+	var page: String = browser.url
+	check(browser.get_permission_setting("notifications", "res://local", page) == "invalid_url", "non-HTTP origin")
+	check(browser.get_permission_setting("unsupported", page, page) == "unsupported", "unknown permission")
+	var previous: String = browser.get_permission_setting("notifications", page, page)
+	check(previous in ["default", "ask"], "fresh notification setting: " + previous)
+	# Chromium may itself suppress a prompt in a windowless browser. Test
+	# the observable denial here and the callback path in permissions.rs.
+	browser.permission_policy = 0
+	browser.eval("Notification.requestPermission().then(value => alert('notifications-' + value))")
+	await expect_message("notifications-denied")
+	check(browser.permission_policy == 0, "query does not change browser policy")
+
+
+func resources() -> void:
+	print("Checking res:// and user:// file bodies and range responses")
+	var dir := "user://gdcef-%s-%s" % [OS.get_process_id(), Time.get_ticks_usec()]
+	if DirAccess.make_dir_absolute(dir) != OK:
+		check(false, "create temporary user fixture")
+		return
+	for name in ["index.html", "payload.txt"]:
+		check(DirAccess.copy_absolute("res://ranges/" + name, dir + "/" + name) == OK, "copy " + name)
+	for path in ["res://ranges", dir]:
+		browser.url = path + "/index.html"
+		await expect_message(path + ":200=abcdefghij,206=cdef,416=")
+	browser.url = origin + "/a"
+	await expect_page("/a")
+	for name in ["index.html", "payload.txt"]:
+		check(DirAccess.remove_absolute(dir + "/" + name) == OK, "remove " + name)
+	check(DirAccess.remove_absolute(dir) == OK, "remove user fixture")
