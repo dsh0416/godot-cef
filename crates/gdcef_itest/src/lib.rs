@@ -226,12 +226,16 @@ impl Runner {
                     | "inactive_pointer"
                     | "iframe_ime"
                     | "iframe_scroll"
+                    | "drag_selection"
             )
         {
             return Err("Harness supplied an unknown class or case".into());
         }
         if self.class != "CefTexture"
-            && matches!(self.case.as_str(), "inactive_pointer" | "iframe_ime")
+            && matches!(
+                self.case.as_str(),
+                "inactive_pointer" | "iframe_ime" | "drag_selection"
+            )
         {
             return Err("Window focus and native IME proxy scenarios require CefTexture".into());
         }
@@ -373,6 +377,8 @@ impl Runner {
             "iframe-ime"
         } else if self.case == "iframe_scroll" {
             "iframe-scroll"
+        } else if self.case == "drag_selection" {
+            "drag-selection"
         } else if self.case.starts_with("dialog_") {
             "dialogs"
         } else if matches!(self.case.as_str(), "display_events" | "browser_hidden") {
@@ -431,7 +437,10 @@ impl Runner {
             let Some(mut root) = scene_tree().and_then(|tree| tree.get_root()) else {
                 return Err("SceneTree root disappeared".into());
             };
-            if matches!(self.case.as_str(), "inactive_pointer" | "iframe_ime") {
+            if matches!(
+                self.case.as_str(),
+                "inactive_pointer" | "iframe_ime" | "drag_selection"
+            ) {
                 self.attach_input_regression_node(&node)?;
             } else if self.case.starts_with("dialog_")
                 || self.case.starts_with("keyboard_")
@@ -520,6 +529,8 @@ impl Runner {
             self.tick_iframe_ime();
         } else if self.case == "iframe_scroll" {
             self.tick_iframe_scroll();
+        } else if self.case == "drag_selection" {
+            self.tick_drag_selection();
         } else if self.case.starts_with("permission_") {
             self.tick_permissions();
         } else if self.case == "js_ipc" {

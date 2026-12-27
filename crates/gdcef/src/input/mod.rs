@@ -13,6 +13,7 @@ use godot::init::GdextBuild;
 use godot::prelude::*;
 use std::collections::HashMap;
 
+mod composition;
 mod keycode;
 
 /// Standard wheel delta for one scroll "notch" (Windows convention used by CEF).
@@ -669,14 +670,10 @@ pub fn ime_commit_text(host: &impl ImplBrowserHost, text: &str) {
     host.ime_commit_text(Some(&cef_text), Some(&invalid_range), 0);
 }
 
-pub fn ime_set_composition(
-    host: &impl ImplBrowserHost,
-    text: &str,
-    selection_start: u32,
-    selection_end: u32,
-) {
+pub fn ime_set_composition(host: &impl ImplBrowserHost, text: &str, selection: Vector2i) {
     let cef_text: cef::CefString = text.into();
-    let text_len = text.chars().count() as u32;
+    let (text_len, selection_range) =
+        composition::ranges(text, selection, cfg!(target_os = "macos"));
 
     // Create an underline for the entire composition text
     let underline = cef::CompositionUnderline {
@@ -696,12 +693,6 @@ pub fn ime_set_composition(
     let invalid_range = cef::Range {
         from: u32::MAX,
         to: u32::MAX,
-    };
-
-    // Selection range is at the cursor position
-    let selection_range = cef::Range {
-        from: selection_start,
-        to: selection_end,
     };
 
     host.ime_set_composition(

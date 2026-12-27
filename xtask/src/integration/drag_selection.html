@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Repeated browser drags</title>
+<style>
+  body { margin: 16px; font: 20px/40px monospace; }
+  div, button { width: 440px; height: 40px; margin-bottom: 20px; }
+  #source { user-select: none; }
+</style>
+<div id="source" draggable="true">Drag this text</div>
+<div id="first">Select first line of text</div>
+<div id="second">Select second line of text</div>
+<button id="done">Check selections</button>
+<script>
+  const params = new URL(location.href).searchParams;
+  const run = params.get('run');
+  const generation = Number(params.get('generation'));
+  const report = event => fetch(`/event?run=${encodeURIComponent(run)}`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({generation, phase: 0, ...event}), keepalive: true,
+  }).then(response => { if (!response.ok) throw new Error(`Report failed: ${response.status}`); });
+  const fail = error => report({type: 'fixture_error', message: String(error)});
+  let starts = 0, trusted = true;
+  const selections = [];
+  document.getElementById('source').addEventListener('dragstart', event => {
+    event.dataTransfer.setData('text/plain', 'drag fixture');
+    const type = `drag_start_${++starts}`;
+    requestAnimationFrame(() => report({type, trusted: event.isTrusted}).catch(fail));
+  });
+  for (const id of ['first', 'second']) {
+    document.getElementById(id).addEventListener('mouseup', event => {
+      trusted &&= event.isTrusted;
+      const selection = getSelection();
+      if (selection.anchorNode?.parentElement === event.currentTarget
+          && selection.toString().includes(id)) selections.push(id);
+    });
+  }
+  document.getElementById('done').addEventListener('click', event => {
+    report({type: 'drag_result', starts, selections, trusted: trusted && event.isTrusted}).catch(fail);
+  });
+  addEventListener('load', () => requestAnimationFrame(() =>
+    requestAnimationFrame(() => report({type: 'drag_ready'}).catch(fail))));
+</script>

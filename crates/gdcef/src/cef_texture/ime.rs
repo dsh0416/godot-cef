@@ -215,12 +215,10 @@ impl CefTexture {
 
         let ime_text = DisplayServer::singleton().ime_get_text().to_string();
         let ime_selection = DisplayServer::singleton().ime_get_selection();
-        let start = ime_selection.x.max(0) as u32;
-        let end = ime_selection.y.max(0) as u32;
 
         // Update the IME composition text
         if let Some(host) = self.with_app(|app| app.host()) {
-            input::ime_set_composition(&host, &ime_text, start, end);
+            input::ime_set_composition(&host, &ime_text, ime_selection);
         }
     }
 }

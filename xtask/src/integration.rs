@@ -198,7 +198,7 @@ const SCENARIOS: &[&str] = &[
 ];
 
 // These exercise CefTexture's embedded Window and hidden native LineEdit.
-const NODE_SCENARIOS: &[&str] = &["inactive_pointer", "iframe_ime"];
+const NODE_SCENARIOS: &[&str] = &["inactive_pointer", "iframe_ime", "drag_selection"];
 
 fn select_cases(filter: Option<&str>, allow_clipboard_writes: bool) -> Result<Vec<Case>> {
     let cases: Vec<_> = ["CefTexture", "CefTexture2D"]
@@ -212,9 +212,6 @@ fn select_cases(filter: Option<&str>, allow_clipboard_writes: bool) -> Result<Ve
     match filter {
         None => Ok(cases
             .into_iter()
-            // Known upstream CEF 156 regression: retain the reproducer for
-            // explicit diagnostics until a compatible runtime fixes it.
-            .filter(|case| case.case != "iframe_scroll")
             .filter(|case| allow_clipboard_writes || case.case != "keyboard_clipboard")
             .collect()),
         Some(filter) => {
@@ -474,7 +471,7 @@ mod tests {
     fn selection_preserves_full_matrix_and_rejects_unknown_cases() -> Result<()> {
         assert_eq!(
             select_cases(None, true)?.len(),
-            (SCENARIOS.len() - 1) * 2 + NODE_SCENARIOS.len()
+            SCENARIOS.len() * 2 + NODE_SCENARIOS.len()
         );
         let selected = select_cases(Some("CefTexture2D:permission_navigation"), false)?;
         assert_eq!(selected.len(), 1);
@@ -486,12 +483,14 @@ mod tests {
             select_cases(Some("CefTexture:inactive_pointer"), false)?.len(),
             1
         );
-        assert!(
-            select_cases(None, true)?
-                .iter()
-                .all(|case| case.case != "iframe_scroll")
-        );
+        assert!(select_cases(Some("CefTexture2D:drag_selection"), false).is_err());
+        let defaults = select_cases(None, false)?;
         for class in ["CefTexture", "CefTexture2D"] {
+            assert!(
+                defaults
+                    .iter()
+                    .any(|case| case.class == class && case.case == "iframe_scroll")
+            );
             assert_eq!(
                 select_cases(Some(&format!("{class}:iframe_scroll")), false)?.len(),
                 1
@@ -505,7 +504,7 @@ mod tests {
         let defaults = select_cases(None, false)?;
         assert_eq!(
             defaults.len(),
-            (SCENARIOS.len() - 2) * 2 + NODE_SCENARIOS.len()
+            (SCENARIOS.len() - 1) * 2 + NODE_SCENARIOS.len()
         );
         assert!(
             defaults

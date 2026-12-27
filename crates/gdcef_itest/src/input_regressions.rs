@@ -7,6 +7,8 @@ use godot::classes::{
 };
 use godot::global::{Key, MouseButton};
 
+mod drag_selection;
+
 #[derive(Default)]
 pub(super) struct InputRegressionState {
     pub(super) stage: usize,
@@ -372,7 +374,15 @@ impl Runner {
                     result["value"] == "a😀",
                     format!("Frame {target} must retain arrow and Backspace editing: {result}"),
                 );
-                if !self.failures.is_empty() || phase + 1 == TARGETS.len() {
+                if phase == 0 {
+                    // A page can consume Enter to accept a suggestion. The
+                    // hidden LineEdit must keep editing without another click.
+                    self.input_key(Key::DOWN, 0);
+                    self.input_key(Key::ENTER, 0);
+                    self.input_key(Key::B, 'b' as u32);
+                    self.eval("window.imeSnapshot(0, 'submitted')");
+                    self.input_regressions.stage = 7;
+                } else if !self.failures.is_empty() || phase + 1 == TARGETS.len() {
                     self.stop();
                 } else {
                     self.input_regressions = InputRegressionState {
@@ -380,6 +390,22 @@ impl Runner {
                         ..Default::default()
                     };
                 }
+            }
+            7 => {
+                let Some(result) = self.input_web("ime_submitted") else {
+                    return;
+                };
+                self.check(
+                    result["commands"] == json!(["ArrowDown", "Enter"])
+                        && result["value"] == "ab😀"
+                        && result["focused"] == true
+                        && result["trusted"] == true,
+                    format!("Typing must continue after Enter without refocusing: {result}"),
+                );
+                self.input_regressions = InputRegressionState {
+                    phase: phase + 1,
+                    ..Default::default()
+                };
             }
             _ => {}
         }

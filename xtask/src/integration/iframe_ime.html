@@ -14,6 +14,7 @@
   const child = params.get('child');
   const editor = document.getElementById('editor');
   let phase = -1, inputs = 0, trusted = true;
+  const commands = [];
   const send = event => {
     if (child) {
       parent.postMessage({fixture: 'iframe-ime', event: {generation, phase, ...event}}, '*');
@@ -30,11 +31,12 @@
     editor.blur();
     editor.value = '';
     inputs = 0;
+    commands.length = 0;
     trusted = true;
     requestAnimationFrame(() => requestAnimationFrame(() => send({type: 'ime_prepared'}).catch(fail)));
   };
   const snapshot = kind => {
-    const expected = {ascii: 'a', unicode: 'a雪😀', editing: 'a😀'}[kind];
+    const expected = {ascii: 'a', unicode: 'a雪😀', editing: 'a😀', submitted: 'ab😀'}[kind];
     const started = performance.now();
     const finish = () => {
       const elapsed = performance.now() - started;
@@ -42,12 +44,18 @@
         requestAnimationFrame(finish);
         return;
       }
-      send({type: `ime_${kind}`, value: editor.value, inputs, trusted,
+      send({type: `ime_${kind}`, value: editor.value, inputs, trusted, commands,
         focused: document.activeElement === editor}).catch(fail);
     };
     requestAnimationFrame(finish);
   };
   editor.addEventListener('input', event => { inputs++; trusted &&= event.isTrusted; });
+  editor.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'Enter') return;
+    event.preventDefault();
+    trusted &&= event.isTrusted;
+    commands.push(event.key);
+  });
   editor.addEventListener('focus', () => send({type: 'ime_focus'}).catch(fail));
   document.addEventListener('pointerdown', event => {
     if (event.target === editor) return;
