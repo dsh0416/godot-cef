@@ -1,0 +1,14 @@
+config_version=5
+
+[application]
+config/name="Godot CEF export regression"
+run/main_scene="res://main.tscn"
+
+[debug]
+file_logging/enable_file_logging=false
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+
+[godot_cef]
+advanced/custom_command_line_switches="disable-gpu\ndisable-background-networking\ndisable-component-update\nno-first-run"

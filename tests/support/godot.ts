@@ -19,9 +19,9 @@ export async function stageProject({ addon, fixture, output }: {
   return project;
 }
 
-export async function runGodot({ godot, project, log, args = [], env = {}, timeoutMs = 90_000, marker }: {
+export async function runGodot({ godot, project, log, args = [], env = {}, timeoutMs = 90_000, marker, exported = false }: {
   godot: string; project: string; log: string;
-  args?: string[]; env?: Record<string, string>; timeoutMs?: number; marker?: string;
+  args?: string[]; env?: Record<string, string>; timeoutMs?: number; marker?: string; exported?: boolean;
 }): Promise<string> {
   await mkdir(dirname(log), { recursive: true });
   const childEnv = { ...process.env, ...env };
@@ -34,7 +34,9 @@ export async function runGodot({ godot, project, log, args = [], env = {}, timeo
   let timedOut = false;
   let timer: NodeJS.Timeout | undefined;
   try {
-    const child = spawn(resolve(godot), ["--headless", "--path", project, ...args], {
+    // Official release templates reject --path and locate the PCK beside the executable.
+    const projectArgs = exported ? [] : ["--path", project];
+    const child = spawn(resolve(godot), ["--headless", ...projectArgs, ...args], {
       cwd: project, env: childEnv, windowsHide: true, detached: process.platform !== "win32",
       stdio: ["ignore", file.fd, file.fd],
     });

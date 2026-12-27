@@ -87,7 +87,14 @@ jobs:
             --godot "$godot" --cef-source "$CEF_PATH_ARM64" \
             --cef-source-x64 "$CEF_PATH_X64" --output target/bootstrap-tests
 
-      - name: Upload installer evidence
+      - name: Run headless browser contracts on macOS
+        timeout-minutes: 20
+        run: |
+          godot="$(mise where godot)/Godot.app/Contents/MacOS/Godot"
+          mise exec -- node tests/lifecycle/run.ts --godot "$godot"
+          mise exec -- node tests/browser/run.ts --godot "$godot"
+
+      - name: Upload installer and browser evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -95,6 +102,9 @@ jobs:
           path: |
             target/bootstrap-tests/**/summary.json
             target/bootstrap-tests/**/*.log
+            target/lifecycle-tests/*/summary.json
+            target/lifecycle-tests/*/*.log
+            target/browser-tests/*/*.log
           retention-days: 14
           if-no-files-found: warn
 
@@ -111,17 +121,12 @@ jobs:
           retention-days: 30
 
   build-windows:
-    if: ${{ github.event_name != 'pull_request' }}
     runs-on: windows-latest
     name: Windows (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            msvc_arch: x64
-          - target: aarch64-pc-windows-msvc
-            msvc_arch: amd64_arm64
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64-pc-windows-msvc"]' || '["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]') }}
 
     steps:
       - name: Checkout repository
@@ -133,7 +138,7 @@ jobs:
         uses: ./.github/actions/setup-rust-cef
         with:
           target: ${{ matrix.target }}
-          msvc-arch: ${{ matrix.msvc_arch }}
+          msvc-arch: ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'x64' || 'amd64_arm64' }}
 
       - name: Build and bundle for Windows
         env:
@@ -157,7 +162,25 @@ jobs:
           if ($godot.Count -ne 1) { throw "Expected one Godot console executable in $godotInstall" }
           mise exec -- node tests/bootstrap/run.ts --addon addons/godot_cef --godot "$($godot[0].FullName)" --cef-source "$env:CEF_PATH" --output target/bootstrap-tests
 
-      - name: Upload installer evidence
+      - name: Run headless browser contracts on Windows
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        timeout-minutes: 30
+        shell: pwsh
+        env:
+          RUSTC_WRAPPER: sccache
+        run: |
+          $godotInstall = mise where godot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $godot = @(Get-ChildItem -LiteralPath $godotInstall -Filter 'Godot_v*_console.exe' -File)
+          if ($godot.Count -ne 1) { throw "Expected one Godot console executable in $godotInstall" }
+          # Include both cross-site iframe wheel cases. Leave clipboard writes disabled.
+          mise exec -- cargo xtask integration --release --target x86_64-pc-windows-msvc --godot "$($godot[0].FullName)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mise exec -- node tests/lifecycle/run.ts --godot "$($godot[0].FullName)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mise exec -- node tests/browser/run.ts --godot "$($godot[0].FullName)"
+
+      - name: Upload installer and browser evidence
         if: always() && matrix.target == 'x86_64-pc-windows-msvc'
         uses: actions/upload-artifact@v7
         with:
@@ -165,10 +188,18 @@ jobs:
           path: |
             target/bootstrap-tests/**/summary.json
             target/bootstrap-tests/**/*.log
+            target/lifecycle-tests/*/summary.json
+            target/lifecycle-tests/*/*.log
+            target/browser-tests/*/*.log
+            target/integration/**/summary.json
+            target/integration/**/junit.xml
+            target/integration/**/result.json
+            target/integration/**/godot.log
           retention-days: 14
           if-no-files-found: warn
 
       - name: Prepare artifacts
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           mise exec -- node scripts/build/main.ts stage-artifact --target ${{ matrix.target }} --output artifacts/${{ matrix.target }}
@@ -176,6 +207,7 @@ jobs:
           tar -cf artifacts/gdcef-${{ matrix.target }}.tar -C artifacts/${{ matrix.target }} .
 
       - name: Upload artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: gdcef-${{ matrix.target }}
@@ -351,6 +383,7 @@ jobs:
             mkdir -p "artifacts/gdcef-$target"
             tar -xf "downloaded-artifacts/gdcef-$target/gdcef-$target.tar" -C "artifacts/gdcef-$target"
           done
+          rm -r downloaded-artifacts
 
       - name: Pack full and Asset Store addons
         run: |
@@ -366,6 +399,90 @@ jobs:
           done
           (cd staging/full && zip -ry ../../godot_cef.zip dist)
           (cd staging/store && zip -ry ../../godot_cef-store.zip dist)
+
+      - name: Verify the published ZIPs after extraction
+        run: |
+          # Reclaim the staging space before making another copy of CEF.
+          rm -r staging
+          mkdir -p extracted/full extracted/store
+          unzip -q godot_cef.zip -d extracted/full
+          unzip -q godot_cef-store.zip -d extracted/store
+          for variant in full store; do
+            # Includes the executable bits of Linux helpers and chrome-sandbox.
+            mise run validate --addon "extracted/$variant/dist/addons/godot_cef" --variant "$variant"
+          done
+          # A dereferenced framework can pass file checks while losing links.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def links(root):
+              result = {}
+              for path in root.rglob("*"):
+                  if path.is_symlink():
+                      target = path.readlink()
+                      if target.is_absolute() or not path.resolve(strict=True).is_relative_to(root.resolve()):
+                          raise RuntimeError(f"Invalid framework link: {path} -> {target}")
+                      result[path.relative_to(root)] = target
+              return result
+
+          source = Path("artifacts/gdcef-universal-apple-darwin/Godot CEF.framework")
+          mac = Path("extracted/full/dist/addons/godot_cef/bin/universal-apple-darwin")
+          [extracted] = mac.glob("*/Godot CEF.framework")
+          if links(source) != links(extracted):
+              raise RuntimeError("The Full ZIP changed the macOS framework links")
+          PY
+          rm -r artifacts
+
+      - name: Setup CEF export tool
+        uses: ./.github/actions/setup-toolchain
+        with:
+          tools: rust export-cef-dir
+
+      - name: Setup Godot editor
+        uses: ./.github/actions/setup-toolchain
+        with:
+          tools: godot
+
+      # Offline installation requires the original archive.json that identifies
+      # the CEF build. The Full game runtime intentionally omits that metadata.
+      - name: Restore the matching Store installation source
+        uses: ./.github/actions/setup-cef
+        with:
+          target: x86_64-unknown-linux-gnu
+          path: ${{ env.CEF_PATH }}
+
+      - name: Prepare Godot Linux release template and headless dependencies
+        env:
+          TEMPLATE_URL: https://github.com/godotengine/godot/releases/download/4.6-stable/Godot_v4.6-stable_export_templates.tpz
+          TEMPLATE_SHA256: 3b30ac8c1772f25f5dfa5f65922cab0a90e7b960176891237c5772515ebccc46
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-dev libnss3 libasound2-dev libgbm1 libcups2-dev
+          archive="$RUNNER_TEMP/templates.tpz"
+          curl --fail --location --silent --show-error --retry 3 "$TEMPLATE_URL" -o "$archive"
+          echo "$TEMPLATE_SHA256  $archive" | sha256sum --check
+          unzip -j "$archive" templates/linux_release.x86_64 -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/linux_release.x86_64"
+          rm "$archive"
+
+      - name: Export and run relocated Linux games from both ZIPs
+        timeout-minutes: 20
+        run: |
+          xvfb-run -a -s '-screen 0 1024x768x24' mise exec -- node tests/export/run.ts \
+            --full extracted/full/dist/addons/godot_cef --store extracted/store/dist/addons/godot_cef \
+            --cef-source "$CEF_PATH" --godot "$(mise which godot)" \
+            --template "$RUNNER_TEMP/linux_release.x86_64" --output target/export-tests
+
+      - name: Upload Linux export evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: export-linux-x64
+          path: |
+            target/export-tests/*/summary.json
+            target/export-tests/*/*.log
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Upload full addon
         uses: actions/upload-artifact@v7

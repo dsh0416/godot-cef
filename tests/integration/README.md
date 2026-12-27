@@ -9,7 +9,8 @@ The Rust `xtask` runner stages the project, serves the loopback browser fixtures
 supervises Godot processes, and writes the test reports. Browser-page JavaScript
 is test input executed by CEF; the harness itself runs entirely in Rust.
 
-Linux x64 runs in the required Build workflow after the native release bundle.
+Linux and Windows x64 run this suite after building the native release bundle.
+Windows uses the default suite without clipboard writes.
 An integration failure therefore fails the existing Build and Gate checks. The
 job reuses that bundle, builds only `gdcef_itest`, and installs Godot through
 mise using the version in `mise.toml` and generated checksums in `mise.lock`.
