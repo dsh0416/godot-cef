@@ -351,6 +351,7 @@ jobs:
             mkdir -p "artifacts/gdcef-$target"
             tar -xf "downloaded-artifacts/gdcef-$target/gdcef-$target.tar" -C "artifacts/gdcef-$target"
           done
+          rm -r downloaded-artifacts
 
       - name: Pack full and Asset Store addons
         run: |
@@ -366,6 +367,85 @@ jobs:
           done
           (cd staging/full && zip -ry ../../godot_cef.zip dist)
           (cd staging/store && zip -ry ../../godot_cef-store.zip dist)
+
+      - name: Verify the published ZIPs after extraction
+        run: |
+          # Reclaim the staging space before making another copy of CEF.
+          rm -r staging
+          mkdir -p extracted/full extracted/store
+          unzip -q godot_cef.zip -d extracted/full
+          unzip -q godot_cef-store.zip -d extracted/store
+          for variant in full store; do
+            # Includes the executable bits of Linux helpers and chrome-sandbox.
+            mise run validate --addon "extracted/$variant/dist/addons/godot_cef" --variant "$variant"
+          done
+          # A dereferenced framework can pass file checks while losing links.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def links(root):
+              result = {}
+              for path in root.rglob("*"):
+                  if path.is_symlink():
+                      target = path.readlink()
+                      if target.is_absolute() or not path.resolve(strict=True).is_relative_to(root.resolve()):
+                          raise RuntimeError(f"Invalid framework link: {path} -> {target}")
+                      result[path.relative_to(root)] = target
+              return result
+
+          source = Path("artifacts/gdcef-universal-apple-darwin/Godot CEF.framework")
+          mac = Path("extracted/full/dist/addons/godot_cef/bin/universal-apple-darwin")
+          [extracted] = mac.glob("*/Godot CEF.framework")
+          if links(source) != links(extracted):
+              raise RuntimeError("The Full ZIP changed the macOS framework links")
+          PY
+          rm -r artifacts
+
+      - name: Setup Linux export tools
+        uses: ./.github/actions/setup-toolchain
+        with:
+          tools: godot export-cef-dir
+
+      # Offline installation requires the original archive.json that identifies
+      # the CEF build. The Full game runtime intentionally omits that metadata.
+      - name: Restore the matching Store installation source
+        uses: ./.github/actions/setup-cef
+        with:
+          target: x86_64-unknown-linux-gnu
+          path: ${{ env.CEF_PATH }}
+
+      - name: Prepare Godot Linux release template and headless dependencies
+        env:
+          TEMPLATE_URL: https://github.com/godotengine/godot/releases/download/4.6-stable/Godot_v4.6-stable_export_templates.tpz
+          TEMPLATE_SHA256: 3b30ac8c1772f25f5dfa5f65922cab0a90e7b960176891237c5772515ebccc46
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-dev libnss3 libasound2-dev libgbm1 libcups2-dev
+          archive="$RUNNER_TEMP/templates.tpz"
+          curl --fail --location --silent --show-error --retry 3 "$TEMPLATE_URL" -o "$archive"
+          echo "$TEMPLATE_SHA256  $archive" | sha256sum --check
+          unzip -j "$archive" templates/linux_release.x86_64 -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/linux_release.x86_64"
+          rm "$archive"
+
+      - name: Export and run relocated Linux games from both ZIPs
+        timeout-minutes: 20
+        run: |
+          xvfb-run -a -s '-screen 0 1024x768x24' mise exec -- node tests/export/run.ts \
+            --full extracted/full/dist/addons/godot_cef --store extracted/store/dist/addons/godot_cef \
+            --cef-source "$CEF_PATH" --godot "$(mise which godot)" \
+            --template "$RUNNER_TEMP/linux_release.x86_64" --output target/export-tests
+
+      - name: Upload Linux export evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: export-linux-x64
+          path: |
+            target/export-tests/*/summary.json
+            target/export-tests/*/*.log
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Upload full addon
         uses: actions/upload-artifact@v7
