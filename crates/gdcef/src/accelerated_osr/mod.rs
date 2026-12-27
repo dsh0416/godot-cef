@@ -124,14 +124,32 @@ use windows::get_godot_gpu_device_ids as native_gpu_device_ids;
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub fn get_godot_gpu_device_ids() -> Option<(u32, u32)> {
-    // The macOS query reads Godot's logical device as an MTLDevice. Under Vulkan
-    // (MoltenVK) it is a VkDevice, and messaging it crashes CEF initialization.
-    if cfg!(target_os = "macos") && RenderBackend::detect() != RenderBackend::Metal {
+    let query = || {
+        crate::render::on_render_thread_sync(native_gpu_device_ids)
+            .ok()
+            .flatten()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        query_metal_device_ids(RenderBackend::detect(), query)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        query()
+    }
+}
+
+// Under MoltenVK the logical device is a VkDevice. Even for software OSR,
+// sending it the MTLDevice registryID message during CEF startup crashes (#306).
+#[cfg(any(target_os = "macos", test))]
+fn query_metal_device_ids(
+    backend: RenderBackend,
+    query: impl FnOnce() -> Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    if backend != RenderBackend::Metal {
         return None;
     }
-    crate::render::on_render_thread_sync(native_gpu_device_ids)
-        .ok()
-        .flatten()
+    query()
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
@@ -313,6 +331,54 @@ impl AcceleratedRenderHandler {
 }
 
 pub type PlatformAcceleratedRenderHandler = AcceleratedRenderHandler;
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    #[test]
+    fn metal_device_query_never_touches_a_non_metal_handle() {
+        let mut calls = 0;
+        let mut query = || {
+            calls += 1;
+            Some((42, 7))
+        };
+        for backend in [
+            RenderBackend::Vulkan,
+            RenderBackend::OpenGL,
+            RenderBackend::D3D12,
+            RenderBackend::Unknown,
+        ] {
+            assert_eq!(query_metal_device_ids(backend, &mut query), None);
+        }
+        assert_eq!(
+            query_metal_device_ids(RenderBackend::Metal, query),
+            Some((42, 7))
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn accelerated_osr_support_matches_native_importers() {
+        for (backend, expected) in [
+            (RenderBackend::Unknown, false),
+            (RenderBackend::OpenGL, false),
+            (RenderBackend::Metal, cfg!(target_os = "macos")),
+            (RenderBackend::D3D12, cfg!(target_os = "windows")),
+            (
+                RenderBackend::Vulkan,
+                cfg!(all(
+                    target_arch = "x86_64",
+                    any(target_os = "windows", target_os = "linux")
+                )),
+            ),
+        ] {
+            let (supported, reason) = backend.accelerated_osr_support_diagnostic();
+            assert_eq!(supported, expected, "{backend:?}: {reason}");
+            assert!(!reason.is_empty());
+        }
+    }
+}
 
 #[cfg(test)]
 mod repaint_tests {
