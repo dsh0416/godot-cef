@@ -5,8 +5,11 @@ use godot::prelude::Vector2i;
 /// Godot 4.6 passes through Cocoa's NSRange on macOS. Windows, X11 and Wayland
 /// supply character offsets. Clamp stale offsets to complete code points.
 pub(super) fn ranges(text: &str, selection: Vector2i, native_utf16: bool) -> (u32, cef::Range) {
-    let start = selection.x.max(0) as u32;
-    let end = start.saturating_add(selection.y.max(0) as u32);
+    // Wayland reports a negative length for a backward selection.
+    let anchor = selection.x;
+    let focus = anchor.saturating_add(selection.y);
+    let start = anchor.min(focus).max(0) as u32;
+    let end = anchor.max(focus).max(0) as u32;
     let mut range = cef::Range { from: 0, to: 0 };
     let mut native = 0;
     let mut utf16 = 0;
@@ -34,6 +37,8 @@ mod tests {
             ("abc", 2, 0, false, (3, 2, 2)),
             ("雪😀", 2, 0, false, (3, 3, 3)),
             ("雪😀x", 1, 1, false, (4, 1, 3)),
+            ("雪😀x", 2, -1, false, (4, 1, 3)),
+            ("雪😀x", 2, i32::MIN, false, (4, 0, 3)),
             ("雪😀x", 1, 2, true, (4, 1, 3)),
             ("雪😀x", 3, 0, true, (4, 3, 3)),
             ("雪😀x", 2, 0, true, (4, 1, 1)),
