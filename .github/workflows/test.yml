@@ -126,6 +126,11 @@ jobs:
             --target "$target" --godot "$(mise which godot)" \
             --output target/coverage/integration --allow-clipboard-writes
 
+          xvfb-run -a mise exec -- node tests/lifecycle/run.ts \
+            --godot "$(mise which godot)" --output target/coverage/lifecycle
+          xvfb-run -a mise exec -- node tests/browser/run.ts \
+            --godot "$(mise which godot)" --output target/coverage/browser
+
           report_args=(--target "$target" --ignore-filename-regex '(gdcef_itest|benches)')
           mise exec -- cargo llvm-cov report "${report_args[@]}" \
             --json --summary-only --output-path target/coverage/headless.json
@@ -197,6 +202,9 @@ jobs:
             target/coverage/integration/**/junit.xml
             target/coverage/integration/**/result.json
             target/coverage/integration/**/godot.log
+            target/coverage/lifecycle/*/summary.json
+            target/coverage/lifecycle/*/*.log
+            target/coverage/browser/*/*.log
           retention-days: 14
           if-no-files-found: warn
 
