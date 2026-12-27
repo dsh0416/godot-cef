@@ -81,7 +81,7 @@ async function testExport(variant: "full" | "store", addon: string) {
   await access(executable, constants.X_OK);
   passed.push(`${variant}-files`);
   await runGodot({
-    godot: executable, project: game, log: log("game"), marker: "GDCEF_EXPORT_OK release",
+    godot: executable, project: game, exported: true, log: log("game"), marker: "GDCEF_EXPORT_OK release",
     env: { LD_LIBRARY_PATH: "", LD_PRELOAD: "", GDCEF_EXPORT_PROFILE: join(work, "profile") },
   });
   passed.push(`${variant}-game`);
