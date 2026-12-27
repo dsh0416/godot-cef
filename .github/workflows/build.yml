@@ -281,6 +281,13 @@ jobs:
             --release --target x86_64-unknown-linux-gnu --allow-clipboard-writes \
             --godot "$(mise which godot)"
 
+      - name: Test browser and profile lifetimes
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 6
+        run: |
+          xvfb-run -a -s '-screen 0 1024x768x24' mise exec -- node tests/lifecycle/run.ts \
+            --addon addons/godot_cef --godot "$(mise which godot)" --output target/lifecycle-tests
+
       - name: Upload integration evidence
         if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
         uses: actions/upload-artifact@v7
@@ -291,6 +298,8 @@ jobs:
             target/integration/**/junit.xml
             target/integration/**/result.json
             target/integration/**/godot.log
+            target/lifecycle-tests/*/summary.json
+            target/lifecycle-tests/*/*.log
           retention-days: 14
           if-no-files-found: warn
 

@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+  const id = location.pathname.slice(1);
+  function report(phase) {
+    const before = localStorage.getItem("owner") ?? "empty";
+    if (phase === "ready" && (id === "first" || id === "peer")) localStorage.setItem("owner", id);
+    const params = new URLSearchParams({
+      event: id + "-" + phase, before, after: localStorage.getItem("owner") ?? "empty",
+      width: innerWidth, height: innerHeight,
+    });
+    fetch("/probe?" + params, { cache: "no-store" });
+  }
+  report("ready");
+</script>
