@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "cef_app"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "cef",
  "ciborium",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "gdcef"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "adblock",
  "ash",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "gdcef-benches"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "criterion",
  "software_render",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "gdcef_bootstrap"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "gdcef_runtime",
  "godot",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "gdcef_helper"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "cef",
  "cef-dll-sys",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "gdcef_itest"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "godot",
  "serde_json",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "gdcef_runtime"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "bzip2",
  "download-cef",
@@ -2206,7 +2206,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "software_render"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "wide",
 ]
@@ -3220,7 +3220,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.2.1"
+version = "2.2.2"
 dependencies = [
  "clap",
  "form_urlencoded",
