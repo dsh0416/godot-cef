@@ -202,7 +202,7 @@ url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/937693541"
 provenance = "github-attestations"
 
 [[tools.rust]]
-version = "nightly-2026-12-29"
+version = "nightly-2026-12-30"
 backend = "core:rust"
 specifiers = ["nightly"]
 
